@@ -9,6 +9,7 @@ from icalendar import Calendar
 
 from note_cue.api import dashboard_routes
 from note_cue.api.app import create_app
+from note_cue.api.deps import usd
 from note_cue.api.security import CooldownLimiter
 from note_cue.app_context import MissingConfigError, build_context
 from note_cue.clock import now_millis
@@ -195,9 +196,19 @@ async def test_correction_validation_and_paging_limits(web) -> None:
     assert (await client.get("/archive?page=0")).status_code == 422
 
 
+def test_usd_filter() -> None:
+    assert usd(12300) == "$0.0123"
+    assert usd(0) == "$0.0000"
+    assert usd(1_234_567) == "$1.2346"
+    assert usd(50) == "$0.0001" and usd(49) == "$0.0000"
+    assert usd(None) == "—"
+
+
 async def test_group_tier_update(web) -> None:
     client, context, _ = web
     await _login(client)
+    page = await client.get("/groups")
+    assert page.status_code == 200 and "虚构群" in page.text
     token = await _csrf(client, "/groups")
     response = await client.post("/groups/900000001/tier", data={"tier": "ignore", "csrf_token": token})
     assert response.status_code == 303
