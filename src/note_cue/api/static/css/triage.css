@@ -95,23 +95,19 @@
 }
 .triage-pane-empty .icon { width: 2rem; height: 2rem; color: var(--muted-foreground); }
 
-/* 反馈区做成贴在详情栏底部的操作条：确认 ⏎ / 忽略 E / 纠正字段 C 一行三个。
-   .detail-feedback 是约定的钩子；后一个选择器是在片段加上它之前的兜底。 */
-.triage-pane .detail-feedback,
-.triage-pane article > section:has(> .form-actions [data-hotkey]) {
+/* 反馈区（_item_detail.html 的 section.detail-feedback，单列时是 article 的直接子元素）
+   在右栏里做成贴底操作条：确认 ⏎ / 忽略 E / 纠正字段 C 一行三个。只在右栏生效，不影响独立详情页。 */
+.triage-pane .detail > .detail-feedback {
   order: 99; position: sticky; bottom: 0; z-index: 2;
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2);
   margin: auto calc(var(--triage-pane-x) * -1) calc(var(--triage-pane-y) * -1);
   padding: var(--space-3) var(--triage-pane-x);
   border-top: 1px solid var(--border); background: var(--background);
 }
-.triage-pane .detail-feedback > :is(h2, .form-hint, .detail-feedback-head),
-.triage-pane article > section:has(> .form-actions [data-hotkey]) > :is(h2, .form-hint) { display: none; }
-.triage-pane .detail-feedback .form-actions,
-.triage-pane article > section:has(> .form-actions [data-hotkey]) > .form-actions { display: contents; }
-.triage-pane [data-hotkey].inline-form { display: flex; }
-.triage-pane [data-hotkey].inline-form .pk-btn { width: 100%; }
-.triage-pane details[data-hotkey] > summary {
+.triage-pane .detail-feedback > .detail-feedback-head { display: none; }
+.triage-pane .detail-feedback > .detail-actions { display: contents; }
+.triage-pane .detail-feedback > .detail-correct { border-top: 0; }
+.triage-pane .detail-correct > summary {
   display: flex; align-items: center; justify-content: center; gap: var(--space-1);
   width: 100%; height: 2.25rem; padding: 0 var(--space-4);
   border: 1px solid var(--border); border-radius: var(--radius-md);
@@ -119,22 +115,17 @@
   font-size: var(--text-sm); font-weight: var(--font-weight-medium);
   list-style: none; cursor: pointer; outline: none;
 }
-.triage-pane details[data-hotkey] > summary::-webkit-details-marker { display: none; }
-.triage-pane details[data-hotkey] > summary .icon { display: none; }
-.triage-pane details[data-hotkey] > summary:hover { background: var(--accent); }
-.triage-pane details[data-hotkey] > summary:focus-visible { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
-.triage-pane details[data-hotkey="C"] > summary::after {
+.triage-pane .detail-correct > summary:hover { background: var(--accent); color: var(--foreground); }
+.triage-pane .detail-correct > summary:focus-visible { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
+.triage-pane .detail-correct > summary .icon { display: none; }
+.triage-pane .detail-correct[data-hotkey="C"] > summary::after {
   content: "C"; display: inline-grid; place-content: center; min-width: 1.25rem; height: 1.25rem;
   margin-left: var(--space-1); padding: 0 0.3rem; border: 1px solid currentColor; border-radius: var(--radius-sm);
   font-size: 0.6875rem; opacity: 0.7;
 }
 /* 纠正字段展开后占满一整行；表单可能比视口还高，这时操作条不再贴底 */
-.triage-pane details[data-hotkey][open] { grid-column: 1 / -1; }
-.triage-pane details[data-hotkey][open] > summary { margin-bottom: var(--space-3); }
-.triage-pane .detail-feedback:has(details[open]),
-.triage-pane article > section:has(> .form-actions [data-hotkey]):has(details[open]) { position: relative; }
-.triage-pane .detail-feedback > .log-list,
-.triage-pane article > section:has(> .form-actions [data-hotkey]) > .log-list { grid-column: 1 / -1; font-size: var(--text-xs); }
+.triage-pane .detail-correct[open] { grid-column: 1 / -1; }
+.triage-pane .detail > .detail-feedback:has(.detail-correct[open]) { position: relative; }
 
 /* ---------------- 窄屏：上下堆叠，跟整页一起滚动 ---------------- */
 @media (max-width: 1024px) {
@@ -144,6 +135,7 @@
   .triage-scroll { flex: none; max-height: 50vh; }
   .triage-pane { overflow: visible; }
   .triage-keys { display: none; }
+  .triage-foot:not(:has(.pager)) { display: none; }
 }
 @media (max-width: 768px) {
   .triage { --triage-gutter: var(--space-3); --triage-pane-x: var(--space-4); }
