@@ -143,6 +143,8 @@ class QqNotice(StrEnum):
 
     TOKEN_SUBMITTED = "token_submitted"
     PASSWORD_SAVED = "password_saved"
+    PASSWORD_CLEARED = "password_cleared"
+    CONFIRM_REQUIRED = "confirm_required"
     QRCODE_REFRESHED = "qrcode_refreshed"
     QUICK_LOGIN_STARTED = "quick_login_started"
     LOGGED_OUT = "logged_out"

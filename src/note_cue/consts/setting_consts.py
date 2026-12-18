@@ -21,6 +21,12 @@ class SettingKey(StrEnum):
     BARK_KEY = "bark_key"
     BARK_SERVER = "bark_server"
     LLBOT_WEBUI_PASSWORD = "llbot_webui_password"  # noqa: S105 -- 设置项的键名，不是口令
+    LLBOT_WEBUI_PASSWORD_ORIGIN = "llbot_webui_password_origin"  # noqa: S105 -- 设置项的键名，不是口令
+    """库里口令的来历：看板填写或 note-cue 生成。"""
+    LLBOT_REJECTED_STORED_FINGERPRINT = "llbot_rejected_stored_fingerprint"
+    """库里口令被 LLBot 判错后的指纹（以会话密钥为键的 HMAC），不是口令摘要。"""
+    LLBOT_REJECTED_FILE_FINGERPRINT = "llbot_rejected_file_fingerprint"
+    """口令文件里的口令被 LLBot 判错后的指纹。"""
     MAIL_HTML_TEMPLATE = "mail_html_template"
     UI_LAYOUT = "ui_layout"
     UI_DEFAULT_HOME = "ui_default_home"
@@ -49,6 +55,15 @@ SMTP_SETTING_KEYS = frozenset(
 )
 BARK_SETTING_KEYS = frozenset({SettingKey.BARK_KEY, SettingKey.BARK_SERVER})
 MAIL_SETTING_KEYS = frozenset({SettingKey.MAIL_TO, SettingKey.MAIL_ENABLED})
+LLBOT_SETTING_KEYS = frozenset(
+    {
+        SettingKey.LLBOT_WEBUI_PASSWORD,
+        SettingKey.LLBOT_WEBUI_PASSWORD_ORIGIN,
+        SettingKey.LLBOT_REJECTED_STORED_FINGERPRINT,
+        SettingKey.LLBOT_REJECTED_FILE_FINGERPRINT,
+    }
+)
+"""LLBot 管理口令相关的设置项；看板设置页不读、不展示。"""
 INITIAL_SESSION_VERSION = 0
 
 

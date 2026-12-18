@@ -11,7 +11,7 @@ from note_cue.config import Settings
 from note_cue.config_loader import load_groups, load_profile
 from note_cue.consts.time_consts import MILLIS_PER_SECOND
 from note_cue.dao.database import SessionFactory, create_engine, create_session_factory
-from note_cue.manager.llbot_client import LlbotClient
+from note_cue.manager.llbot_client import LlbotClient, WebuiPasswordFile
 from note_cue.manager.llm_client import JsonCompleter, ReloadingLlmClient
 from note_cue.manager.notifier import BarkNotifier, EmailNotifier, Notifier, QQPrivateNotifier
 from note_cue.manager.secret_box import SecretBox
@@ -125,7 +125,11 @@ def build_context(
         session_factory, completer, profile, settings.llm_daily_budget_usd, tz, app_settings.get_daily_budget
     )
     llbot = LlbotClient(
-        settings.llbot_webui_url, settings.llbot_instance, app_settings.get_llbot_password, llbot_http_client
+        settings.llbot_webui_url,
+        settings.llbot_instance,
+        app_settings,
+        WebuiPasswordFile(settings.llbot_webui_password_file),
+        llbot_http_client,
     )
     closers.append(llbot.close)
     items = ItemService(session_factory, tz)

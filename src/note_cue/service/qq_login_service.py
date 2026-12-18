@@ -6,7 +6,7 @@ QQ 号与 Auth Token 都不写进配置文件：Auth Token 由 LLBot 自己保�
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from note_cue.consts.llbot_consts import (
     MAX_QRCODE_DATA_URL_LENGTH,
@@ -15,10 +15,9 @@ from note_cue.consts.llbot_consts import (
     QRCODE_DATA_URL_PATTERN,
     AuthTokenValidation,
     QqLoginStage,
-    WebuiAuthReason,
+    WebuiPasswordSource,
 )
 from note_cue.consts.qq_device_consts import (
-    MAX_LLBOT_MESSAGE_LENGTH,
     QRCODE_MIN_EXPIRE_SECONDS,
     QRCODE_RETRY_BASE_SECONDS,
     QRCODE_RETRY_MAX_SECONDS,
@@ -28,15 +27,24 @@ from note_cue.consts.qq_device_consts import (
 from note_cue.manager.llbot_client import (
     LlbotClient,
     LlbotError,
+    LlbotLockedError,
     LlbotPasswordRejectedError,
+    LlbotPasswordRequiredError,
     LlbotRequestError,
     LlbotUnreachableError,
+    WebuiPasswordStatus,
 )
 from note_cue.service.errors import InvalidInputError
 
 logger = logging.getLogger(__name__)
 
 TOKEN_REJECTED_VALIDATIONS = frozenset({AuthTokenValidation.INVALID, AuthTokenValidation.ERROR})
+MAX_LLBOT_MESSAGE_LENGTH = 200
+"""LLBot 返回的提示在页面上最多显示这么多字符。"""
+
+
+class ReplaceConfirmationRequiredError(InvalidInputError):
+    """已登录时更换 Auth Token 需要先勾选确认。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +63,11 @@ class QqLoginView:
         stage: 当前阶段。
         uin: 在线账号的 QQ 号（页面上打码展示）。
         nick: 在线账号的昵称。
-        message: LLBot 给出的提示（Token 校验失败原因、登录错误等）。
-        is_locked: WebUI 口令因连续错误被 LLBot 锁定。
+        message: LLBot 给出的提示（Token 校验失败原因、登录错误等），已限长。
+        locked_minutes: 管理接口被 LLBot 锁定时的剩余分钟数；没锁定为 0。
+        password: 管理口令的来源与状态（「LLBot 管理口令」卡片）。
+        has_auth_token: LLBot 里已有 Auth Token（连得上 LLBot 时才有意义）。
+        token_validation: LLBot 对 Auth Token 的校验状态；取不到时为空串。
         qrcode: 登录二维码的 PNG data URL；取不到时为空串。
         qrcode_expire_seconds: 二维码剩余有效秒数。
         quick_accounts: 登录过的账号。
@@ -69,7 +80,10 @@ class QqLoginView:
     uin: str = ""
     nick: str = ""
     message: str = ""
-    is_locked: bool = False
+    locked_minutes: int = 0
+    password: WebuiPasswordStatus = field(default_factory=lambda: WebuiPasswordStatus(WebuiPasswordSource.UNSET))
+    has_auth_token: bool = False
+    token_validation: str = ""
     qrcode: str = ""
     qrcode_expire_seconds: int = 0
     quick_accounts: tuple[QuickLoginAccount, ...] = field(default_factory=tuple)
@@ -95,40 +109,50 @@ class QqLoginService:
 
     async def current_stage(self) -> QqLoginStage:
         """只取阶段，供页面轮询；不拉二维码。"""
-        return (await self.view(should_load_qrcode=False)).stage
+        return (await self._stage_view(should_load_qrcode=False)).stage
 
     async def view(self, should_load_qrcode: bool = True, is_password_device: bool = False) -> QqLoginView:
-        """汇总当前状态；处于待扫码阶段时附带二维码与登录过的账号。
+        """汇总当前状态并附上管理口令卡片的数据；处于待扫码阶段时附带二维码与登录过的账号。
 
         Args:
             should_load_qrcode: 是否加载二维码与登录过的账号（页面轮询只要阶段，传 False）。
             is_password_device: 当前设备类型走账号密码登录：不取二维码，只加载登录过的账号。
         """
+        stage_view = await self._stage_view(should_load_qrcode, is_password_device)
+        return replace(stage_view, password=await self._client.password_status())
+
+    async def _stage_view(self, should_load_qrcode: bool, is_password_device: bool = False) -> QqLoginView:
         try:
             status = await self._client.get_auth_token_status()
         except LlbotUnreachableError:
             return QqLoginView(QqLoginStage.UNREACHABLE)
-        except LlbotPasswordRejectedError as e:
-            return QqLoginView(QqLoginStage.WEBUI_PASSWORD_REJECTED, is_locked=e.reason == WebuiAuthReason.LOCKED)
+        except LlbotLockedError as e:
+            return QqLoginView(QqLoginStage.WEBUI_LOCKED, locked_minutes=e.remaining_minutes)
+        except LlbotPasswordRequiredError:
+            return QqLoginView(QqLoginStage.WEBUI_PASSWORD_REQUIRED)
+        except LlbotPasswordRejectedError:
+            return QqLoginView(QqLoginStage.WEBUI_PASSWORD_REJECTED)
         except LlbotRequestError as e:
             logger.warning("llbot auth token status failed, status=%d", e.status_code)
             return QqLoginView(QqLoginStage.UNREACHABLE, message=e.message)
-        message = str(status.get("loginError") or status.get("message") or "")
+        message = str(status.get("loginError") or status.get("message") or "")[:MAX_LLBOT_MESSAGE_LENGTH]
+        validation = str(status.get("validation") or "")
+        token = {"has_auth_token": bool(status.get("hasToken")), "token_validation": validation}
         if status.get("online"):
-            return await self._online_view()
-        validation = status.get("validation")
+            return replace(await self._online_view(), **token)
         if not status.get("hasToken") or validation in TOKEN_REJECTED_VALIDATIONS:
-            return QqLoginView(QqLoginStage.NEED_AUTH_TOKEN, message=message)
+            return QqLoginView(QqLoginStage.NEED_AUTH_TOKEN, message=message, **token)
         if validation != AuthTokenValidation.VALID:
-            return QqLoginView(QqLoginStage.CHECKING_AUTH_TOKEN, message=message)
+            return QqLoginView(QqLoginStage.CHECKING_AUTH_TOKEN, message=message, **token)
         if not should_load_qrcode:
-            return QqLoginView(QqLoginStage.NEED_SCAN, message=message)
+            return QqLoginView(QqLoginStage.NEED_SCAN, message=message, **token)
         if is_password_device:
             return QqLoginView(
                 QqLoginStage.NEED_SCAN,
                 message=message,
                 quick_accounts=await self._load_quick_accounts(),
                 is_password_device=True,
+                **token,
             )
         qrcode, expire_seconds = await self._load_qrcode_with_backoff()
         return QqLoginView(
@@ -139,14 +163,27 @@ class QqLoginService:
             quick_accounts=await self._load_quick_accounts(),
             qrcode_error="" if qrcode else self._qrcode_error,
             is_sign_rejected_suspected=not qrcode and self._qrcode_failures >= SIGN_REJECTED_HINT_FAILURES,
+            **token,
         )
 
-    async def submit_auth_token(self, token: str) -> None:
-        """提交 Auth Token。
+    async def submit_auth_token(self, token: str, is_replace_confirmed: bool = False) -> None:
+        """提交（或更换）Auth Token。
+
+        LLBot 收到后保存并重新校验；已登录时不会断开当前登录，新 Token 在下次登录或断线重连时才用上。
+        为防误操作，已登录时必须勾选确认。
+
+        Args:
+            token: Auth Token（只交给 LLBot，note-cue 不保存、不记日志）。
+            is_replace_confirmed: 用户已勾选「确认更换」。
 
         Raises:
+            ReplaceConfirmationRequiredError: 已登录而没有勾选确认。
             LlbotError: LLBot 不可达或拒绝。
         """
+        if not is_replace_confirmed:
+            status = await self._client.get_auth_token_status()
+            if status.get("online"):
+                raise ReplaceConfirmationRequiredError("auth token replacement while online needs confirmation")
         await self._client.set_auth_token(token)
         logger.info("llbot auth token submitted")
 

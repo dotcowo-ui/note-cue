@@ -106,7 +106,14 @@ class QqDeviceNotice(StrEnum):
 DEVICE_NOTICE_QUERY_KEY = "device_notice"
 DEVICE_CHANGE_PATH = "/qq/device"
 DEVICE_CONFIRM_VALUE = "yes"
-DEVICE_HIDDEN_STAGES = frozenset({QqLoginStage.UNREACHABLE, QqLoginStage.WEBUI_PASSWORD_REJECTED})
+DEVICE_HIDDEN_STAGES = frozenset(
+    {
+        QqLoginStage.UNREACHABLE,
+        QqLoginStage.WEBUI_PASSWORD_REJECTED,
+        QqLoginStage.WEBUI_PASSWORD_REQUIRED,
+        QqLoginStage.WEBUI_LOCKED,
+    }
+)
 """这些阶段下不读取、不展示设备类型（LLBot 不可用）。"""
 
 # ---------------- 账号密码登录（iPad / iPhone / 鸿蒙 Pad / 鸿蒙手机） ----------------

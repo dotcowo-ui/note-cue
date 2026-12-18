@@ -39,7 +39,7 @@ from note_cue.service.qq_password_login_service import (
     SlidingWindowLimiter,
 )
 from tests.test_notify_service import RecordingNotifier
-from tests.test_qq_login import AUTH_TOKEN, OWNED_PASSWORD, QRCODE, UIN, FakeLlbot, _client
+from tests.test_qq_login import AUTH_TOKEN, QRCODE, UIN, FakeLlbot, _client, _settings_service
 from tests.test_web import _csrf, _login, _settings
 
 PLUGIN_ID = "a1b2c3d4"
@@ -55,7 +55,8 @@ class DeviceLlbot(FakeLlbot):
     """在 QQ 接入的假 LLBot 上加设备类型、插件配置、账号密码登录与取码失败的行为。"""
 
     def __init__(self) -> None:
-        super().__init__(OWNED_PASSWORD)
+        # 不预设 WebUI 口令：由 note-cue 生成、保存并设给假 LLBot，与真实首次接入一致
+        super().__init__()
         self.auth_token, self.validation = AUTH_TOKEN, "valid"
         self.mode = "direct"
         self.protocol = "linux"
@@ -128,16 +129,16 @@ class FakeClock:
         return self.now
 
 
-def _device(fake: DeviceLlbot) -> QqDeviceService:
-    return QqDeviceService(_client(fake, OWNED_PASSWORD))
+def _device(fake: DeviceLlbot, session_factory) -> QqDeviceService:
+    return QqDeviceService(_client(fake, _settings_service(session_factory)))
 
 
 # ---------------- 设备类型：服务层 ----------------
 
 
-async def test_view_lists_types_with_login_method_and_token_scope() -> None:
+async def test_view_lists_types_with_login_method_and_token_scope(session_factory) -> None:
     fake = DeviceLlbot()
-    view = await _device(fake).view()
+    view = await _device(fake, session_factory).view()
     assert view.is_available and view.is_direct and view.is_token_scope_known and view.can_change
     assert view.current == NtqqProtocol.LINUX and view.current_login_method == DeviceLoginMethod.QR
     options = {option.protocol: option for option in view.options}
@@ -150,56 +151,56 @@ async def test_view_lists_types_with_login_method_and_token_scope() -> None:
 
 
 @pytest.mark.parametrize("source", ["no-token", "unauthorized", "error", "something-else"])
-async def test_unconfirmed_token_scope_does_not_filter(source: str) -> None:
+async def test_unconfirmed_token_scope_does_not_filter(source: str, session_factory) -> None:
     fake = DeviceLlbot()
     fake.supported = {"protocols": ["linux"], "source": source}
-    view = await _device(fake).view()
+    view = await _device(fake, session_factory).view()
     assert not view.is_token_scope_known
     assert all(o.unavailable_reason is None for o in view.options)
     assert sum(o.is_selectable for o in view.options) == len(NtqqProtocol) - 1
 
 
-async def test_online_and_native_mode_cannot_change() -> None:
+async def test_online_and_native_mode_cannot_change(session_factory) -> None:
     fake = DeviceLlbot()
     fake.online_uin = UIN
-    view = await _device(fake).view()
+    view = await _device(fake, session_factory).view()
     assert view.is_online and not view.can_change and not any(o.is_selectable for o in view.options)
     with pytest.raises(DeviceChangeRefusedError) as error:
-        await _device(fake).change(NtqqProtocol.WINDOWS)
+        await _device(fake, session_factory).change(NtqqProtocol.WINDOWS)
     assert error.value.refusal == DeviceChangeRefusal.ONLINE and fake.put_bodies == []
 
     fake.online_uin, fake.mode = "", "native"
-    view = await _device(fake).view()
+    view = await _device(fake, session_factory).view()
     assert view.is_available and not view.is_direct and not view.can_change and view.options == ()
     with pytest.raises(DeviceChangeRefusedError) as error:
-        await _device(fake).change(NtqqProtocol.WINDOWS)
+        await _device(fake, session_factory).change(NtqqProtocol.WINDOWS)
     assert error.value.refusal == DeviceChangeRefusal.NOT_DIRECT
 
 
-async def test_change_only_touches_protocol_and_sends_rev() -> None:
+async def test_change_only_touches_protocol_and_sends_rev(session_factory) -> None:
     fake = DeviceLlbot()
     original = dict(fake.config)
-    assert await _device(fake).change(NtqqProtocol.IPAD) is True
+    assert await _device(fake, session_factory).change(NtqqProtocol.IPAD) is True
     [body] = fake.put_bodies
     assert body["ifRev"] == "rev-1"
     assert body["config"] == {**original, "protocol": "ipad"}
     assert fake.protocol == "ipad"
 
 
-async def test_change_to_current_type_is_noop_and_token_scope_enforced() -> None:
+async def test_change_to_current_type_is_noop_and_token_scope_enforced(session_factory) -> None:
     fake = DeviceLlbot()
-    assert await _device(fake).change(NtqqProtocol.LINUX) is False
+    assert await _device(fake, session_factory).change(NtqqProtocol.LINUX) is False
     with pytest.raises(DeviceChangeRefusedError) as error:
-        await _device(fake).change(NtqqProtocol.WATCH)
+        await _device(fake, session_factory).change(NtqqProtocol.WATCH)
     assert error.value.refusal == DeviceChangeRefusal.TOKEN_UNSUPPORTED
     assert fake.put_bodies == []
 
 
-async def test_conflict_maps_to_dedicated_error() -> None:
+async def test_conflict_maps_to_dedicated_error(session_factory) -> None:
     fake = DeviceLlbot()
     fake.overrides[f"/plugins/{PLUGIN_ID}/config"] = httpx.Response(409, json={"success": False, "message": "rev"})
     with pytest.raises(DeviceConfigConflictError):
-        await _device(fake).change(NtqqProtocol.MACOS)
+        await _device(fake, session_factory).change(NtqqProtocol.MACOS)
 
 
 @pytest.mark.parametrize(
@@ -212,11 +213,11 @@ async def test_conflict_maps_to_dedicated_error() -> None:
         (f"/plugins/{PLUGIN_ID}/schema", {"effective": {"blob": "x" * 20_000}, "rev": "r"}),
     ],
 )
-async def test_untrusted_plugin_data_is_refused(path: str, payload: object) -> None:
+async def test_untrusted_plugin_data_is_refused(path: str, payload: object, session_factory) -> None:
     fake = DeviceLlbot()
     fake.overrides[path] = httpx.Response(200, json={"success": True, "data": payload})
     with pytest.raises(DeviceChangeRefusedError) as error:
-        await _device(fake).change(NtqqProtocol.MACOS)
+        await _device(fake, session_factory).change(NtqqProtocol.MACOS)
     assert error.value.refusal == DeviceChangeRefusal.PLUGIN_UNAVAILABLE and fake.put_bodies == []
 
 
@@ -224,20 +225,20 @@ async def test_untrusted_plugin_data_is_refused(path: str, payload: object) -> N
     "info",
     [[1, 2], {"mode": "direct", "online": "no"}, {"mode": 3, "online": False}, {"mode": "weird", "online": False}],
 )
-async def test_malformed_login_info_means_unavailable(info: object) -> None:
+async def test_malformed_login_info_means_unavailable(info: object, session_factory) -> None:
     fake = DeviceLlbot()
     fake.overrides["/login-info"] = httpx.Response(200, json={"success": True, "data": info})
-    assert (await _device(fake).view()).is_available is False
+    assert (await _device(fake, session_factory).view()).is_available is False
     with pytest.raises(DeviceChangeRefusedError) as error:
-        await _device(fake).change(NtqqProtocol.MACOS)
+        await _device(fake, session_factory).change(NtqqProtocol.MACOS)
     assert error.value.refusal == DeviceChangeRefusal.STATE_UNKNOWN
 
 
-async def test_unknown_current_protocol_shown_as_unknown() -> None:
+async def test_unknown_current_protocol_shown_as_unknown(session_factory) -> None:
     fake = DeviceLlbot()
     fake.protocol = "<script>x</script>"
     fake.supported = {"protocols": ["linux", 5, None, "x" * 500], "source": "sign-server"}
-    view = await _device(fake).view()
+    view = await _device(fake, session_factory).view()
     assert view.current is None and view.current_label == "未知" and view.current_login_method is None
     assert not any(o.is_current for o in view.options)
     assert [o.protocol for o in view.options if o.is_selectable] == [NtqqProtocol.LINUX]
@@ -246,16 +247,16 @@ async def test_unknown_current_protocol_shown_as_unknown() -> None:
 # ---------------- 账号密码登录：服务层 ----------------
 
 
-def _password_service(fake: DeviceLlbot, clock: FakeClock | None = None) -> QqPasswordLoginService:
+def _password_service(fake: DeviceLlbot, session_factory, clock: FakeClock | None = None) -> QqPasswordLoginService:
     limiter = SlidingWindowLimiter(PASSWORD_LOGIN_MAX_ATTEMPTS, PASSWORD_LOGIN_WINDOW_SECONDS, 8, clock or FakeClock())
-    return QqPasswordLoginService(_client(fake, OWNED_PASSWORD), limiter)
+    return QqPasswordLoginService(_client(fake, _settings_service(session_factory)), limiter)
 
 
-async def test_password_login_full_flow_without_leaking_password(caplog) -> None:
+async def test_password_login_full_flow_without_leaking_password(caplog, session_factory) -> None:
     caplog.set_level(logging.DEBUG)
     fake = DeviceLlbot()
     fake.protocol = "ipad"
-    service = _password_service(fake)
+    service = _password_service(fake, session_factory)
     view = await service.start(UIN, QQ_LOGIN_PHRASE)
     assert fake.login_bodies == [{"uin": UIN, "password": QQ_LOGIN_PHRASE}]
     assert view.phase == PasswordLoginPhase.CAPTCHA
@@ -270,11 +271,11 @@ async def test_password_login_full_flow_without_leaking_password(caplog) -> None
     assert QQ_LOGIN_PHRASE not in caplog.text and UIN not in caplog.text
 
 
-async def test_password_login_rate_limited_per_account_and_globally() -> None:
+async def test_password_login_rate_limited_per_account_and_globally(session_factory) -> None:
     fake = DeviceLlbot()
     fake.protocol = "iphone"
     clock = FakeClock()
-    service = _password_service(fake, clock)
+    service = _password_service(fake, session_factory, clock)
     for _ in range(PASSWORD_LOGIN_MAX_ATTEMPTS):
         await service.start(UIN, QQ_LOGIN_PHRASE)
     with pytest.raises(PasswordLoginRateLimitedError) as error:
@@ -288,31 +289,31 @@ async def test_password_login_rate_limited_per_account_and_globally() -> None:
     await service.start(UIN, QQ_LOGIN_PHRASE)
 
 
-async def test_password_login_refused_for_qr_types_or_when_online() -> None:
+async def test_password_login_refused_for_qr_types_or_when_online(session_factory) -> None:
     fake = DeviceLlbot()
     with pytest.raises(PasswordLoginNotAllowedError):
-        await _password_service(fake).start(UIN, QQ_LOGIN_PHRASE)
+        await _password_service(fake, session_factory).start(UIN, QQ_LOGIN_PHRASE)
     fake.protocol, fake.online_uin = "harmony", UIN
     with pytest.raises(PasswordLoginNotAllowedError):
-        await _password_service(fake).start(UIN, QQ_LOGIN_PHRASE)
+        await _password_service(fake, session_factory).start(UIN, QQ_LOGIN_PHRASE)
     assert fake.login_bodies == []
 
 
 @pytest.mark.parametrize(("uin", "phrase"), [("12", "x"), ("abc12345", "x"), (UIN, ""), (UIN, "x" * 65)])
-async def test_password_login_validates_input(uin: str, phrase: str) -> None:
+async def test_password_login_validates_input(uin: str, phrase: str, session_factory) -> None:
     fake = DeviceLlbot()
     fake.protocol = "ipad"
     with pytest.raises(InvalidInputError):
-        await _password_service(fake).start(uin, phrase)
+        await _password_service(fake, session_factory).start(uin, phrase)
     assert fake.login_bodies == []
 
 
-async def test_llbot_rejection_message_is_kept_for_display() -> None:
+async def test_llbot_rejection_message_is_kept_for_display(session_factory) -> None:
     fake = DeviceLlbot()
     fake.protocol = "ipad"
     reason = "签名授权 Token 未配置或尚未验证通过" + "!" * 300
     fake.overrides["/password-login"] = httpx.Response(400, json={"success": False, "message": reason})
-    service = _password_service(fake)
+    service = _password_service(fake, session_factory)
     with pytest.raises(LlbotRequestError):
         await service.start(UIN, QQ_LOGIN_PHRASE)
     view = await service.view()
@@ -329,35 +330,35 @@ async def test_llbot_rejection_message_is_kept_for_display() -> None:
         "not an object",
     ],
 )
-async def test_untrusted_login_state_is_sanitized(state: object) -> None:
+async def test_untrusted_login_state_is_sanitized(state: object, session_factory) -> None:
     fake = DeviceLlbot()
     fake.login_state = state
-    view = await _password_service(fake).view()
+    view = await _password_service(fake, session_factory).view()
     assert view.captcha_relay_url == "" and view.new_device_qrcode == "" and view.new_device_link == ""
     assert isinstance(view.message, str) and isinstance(view.error, str)
 
 
-async def test_new_device_link_must_be_https_qq() -> None:
+async def test_new_device_link_must_be_https_qq(session_factory) -> None:
     fake = DeviceLlbot()
     fake.login_state = {"phase": "new_device_qr", "newDevice": {"jumpUrl": NEW_DEVICE_URL, "manualFallback": True}}
-    view = await _password_service(fake).view()
+    view = await _password_service(fake, session_factory).view()
     assert view.new_device_link == NEW_DEVICE_URL and view.is_new_device_manual
 
 
 @pytest.mark.parametrize(("ticket", "randstr"), [("", "a"), ("a b", "c"), ("a", "x" * 3000)])
-async def test_captcha_input_validated(ticket: str, randstr: str) -> None:
+async def test_captcha_input_validated(ticket: str, randstr: str, session_factory) -> None:
     with pytest.raises(InvalidInputError):
-        await _password_service(DeviceLlbot()).submit_captcha(ticket, randstr)
+        await _password_service(DeviceLlbot(), session_factory).submit_captcha(ticket, randstr)
 
 
 # ---------------- 取码失败：原因、退避与签名提示 ----------------
 
 
-async def test_qrcode_failure_shows_reason_and_backs_off() -> None:
+async def test_qrcode_failure_shows_reason_and_backs_off(session_factory) -> None:
     fake = DeviceLlbot()
     fake.qrcode_failure = "获取登录二维码失败"
     clock = FakeClock()
-    service = QqLoginService(_client(fake, OWNED_PASSWORD), clock)
+    service = QqLoginService(_client(fake, _settings_service(session_factory)), clock)
     view = await service.view()
     assert view.qrcode == "" and view.qrcode_error == "获取登录二维码失败" and not view.is_sign_rejected_suspected
     # 退避期内页面再加载不再向 LLBot 取码
@@ -375,10 +376,10 @@ async def test_qrcode_failure_shows_reason_and_backs_off() -> None:
     assert view.qrcode == QRCODE and view.qrcode_error == "" and not view.is_sign_rejected_suspected
 
 
-async def test_nearly_expired_qrcode_is_not_shown() -> None:
+async def test_nearly_expired_qrcode_is_not_shown(session_factory) -> None:
     fake = DeviceLlbot()
     fake.qrcode_expire = 1
-    service = QqLoginService(_client(fake, OWNED_PASSWORD), FakeClock())
+    service = QqLoginService(_client(fake, _settings_service(session_factory)), FakeClock())
     view = await service.view()
     assert view.qrcode == "" and view.qrcode_expire_seconds == 0 and view.qrcode_error
     await service.view()
@@ -398,8 +399,6 @@ async def device_web(tmp_path: Path):
     )
     async with context.engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-    # 假 LLBot 认 note-cue 自己生成并保管的 WebUI 口令
-    fake.password = await context.app_settings.get_llbot_password()
     transport = httpx.ASGITransport(app=create_app(context))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         await _login(client)
@@ -494,6 +493,51 @@ async def test_qrcode_failure_page_shows_reason_and_log_hint(device_web) -> None
     fake.qrcode_failure = "获取登录二维码失败"
     page = (await client.get("/qq")).text
     assert "获取登录二维码失败" in page and "logs --tail 50 llbot" in page
+    assert "签名服务拒绝了请求" not in page
+    token = await _csrf(client, "/qq")
+    await client.post("/qq/qrcode/refresh", data={"csrf_token": token})
+    page = (await client.get("/qq")).text
+    assert "签名服务拒绝了请求" in page and 'href="#auth-token">Auth Token 卡片</a>更换' in page
+    assert 'id="auth-token"' in page
+
+
+def _card_titles(page: str) -> list[str]:
+    return [chunk.split("</div>", 1)[0] for chunk in page.split('<div class="pk-card-title">')[1:]]
+
+
+async def test_card_order_for_qr_and_password_types(device_web) -> None:
+    client, fake = device_web
+    tail = ["登录设备类型", "Auth Token", "LLBot 管理口令"]
+    page = (await client.get("/qq")).text
+    assert _card_titles(page) == ["登录状态", "扫码登录", "登录过的账号", *tail]
+    fake.protocol = "ipad"
+    page = (await client.get("/qq")).text
+    assert _card_titles(page) == ["登录状态", "账号密码登录", "登录过的账号", *tail]
+
+
+async def test_llbot_unusable_stages_hide_device_and_login_cards(device_web) -> None:
+    client, fake = device_web
+    hidden = ["登录状态", "LLBot 管理口令"]
+    # LLBot 已有别的口令、看板没有：需要管理口令
+    fake.plain = secrets.token_hex(8)
+    page = (await client.get("/qq")).text
+    assert _card_titles(page) == hidden and "需要管理口令" in page
+    # 锁定：不再向 LLBot 发请求，也不显示设备类型与登录
+    fake.lock_now()
+    page = (await client.get("/qq")).text
+    assert "管理接口已锁定" in page and _card_titles(page) == hidden
+    sent = len(fake.requests)
+    await client.get("/qq")
+    assert len(fake.requests) == sent
+
+
+async def test_rejected_password_stage_hides_device_and_login_cards(device_web) -> None:
+    client, fake = device_web
+    await client.get("/qq")
+    fake.plain = secrets.token_hex(8)
+    page = (await client.get("/qq")).text
+    assert "管理口令被拒绝" in page and _card_titles(page) == ["登录状态", "LLBot 管理口令"]
+    assert fake.total_wrong == 1
 
 
 async def test_new_routes_need_csrf_and_login_and_keep_csp(device_web) -> None:
