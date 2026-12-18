@@ -1,5 +1,6 @@
 {% from "_icons.html" import icon %}
-{% set is_logged_in = request.session.get('logged_in') %}
+{# 登录态由 render_page 按会话版本校验后给出；不经 render_page 的错误页退回只看登录标记。 #}
+{% set is_logged_in = is_session_valid if is_session_valid is defined else request.session.get('logged_in') %}
 {# 外壳要用的数据由 render_page 注入；错误页等少数情况下没有，这里兜底。 #}
 {% set layout = ui.layout if ui is defined else 'focus' %}
 {% set counts = nav_counts if nav_counts is defined else none %}
@@ -32,7 +33,7 @@
       <form class="sidebar-search" method="get" action="/search" role="search">
         {{ icon('search') }}
         <label class="visually-hidden" for="global-search">搜索事务</label>
-        <input id="global-search" type="search" name="q" maxlength="60" placeholder="搜索…" value="{{ keyword if keyword is defined else '' }}" autocomplete="off">
+        <input id="global-search" type="search" name="q" maxlength="{{ form_limits.search }}" placeholder="搜索…" value="{{ keyword if keyword is defined else '' }}" autocomplete="off">
         <kbd class="kbd" aria-hidden="true">⌘K</kbd>
       </form>
       <nav class="nav" aria-label="事务">

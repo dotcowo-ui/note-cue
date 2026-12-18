@@ -177,3 +177,7 @@
 [data-density="compact"] .segmented-item[data-density-choice="compact"],
 [data-density="comfortable"] .segmented-item[data-density-choice="comfortable"],
 [data-density="spacious"] .segmented-item[data-density-choice="spacious"] { background: var(--primary); color: var(--primary-foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-tab, .segmented-item, .layout-card { transition: none; }
+}

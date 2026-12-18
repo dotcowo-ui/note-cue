@@ -257,8 +257,10 @@ class ItemService:
                 仅凭标题相似找到的事务只认时间变化，或安排变更类通知里的地点变化，
                 以免同一通知在别的群被转述得略有不同就重复通知。
         """
-        has_new_time = draft.start_at is not None or draft.deadline_at is not None
-        is_time_changed = has_new_time and (draft.start_at, draft.deadline_at) != (target.start_at, target.deadline_at)
+        # 新判断没给的时间沿用原值；只有合并后的时间与原来不同才算改期（只重复了原有截止不算）
+        new_start_at = draft.start_at if draft.start_at is not None else target.start_at
+        new_deadline_at = draft.deadline_at if draft.deadline_at is not None else target.deadline_at
+        is_time_changed = (new_start_at, new_deadline_at) != (target.start_at, target.deadline_at)
         is_location_changed = bool(draft.location) and bool(target.location) and draft.location != target.location
         is_summary_changed = bool(draft.summary) and draft.summary != target.summary
         is_change_notice = draft.category == ItemCategory.SCHEDULE_CHANGE
@@ -273,8 +275,6 @@ class ItemService:
             target.location = target.location or draft.location
             target.action_required = target.action_required or draft.action_required
             return UpsertResult(target.id, UpsertChange.MERGED)
-        new_start_at = draft.start_at if draft.start_at is not None else target.start_at
-        new_deadline_at = draft.deadline_at if draft.deadline_at is not None else target.deadline_at
         # 只给真正变了的那个字段记原定时间，没变的字段不写，页面才不会出现「原时间 → 同一时间」
         if new_start_at != target.start_at:
             target.previous_start_at = target.start_at

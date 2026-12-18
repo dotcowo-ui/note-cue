@@ -112,11 +112,11 @@
       {{ csrf_field() }}
       <input type="hidden" name="verdict" value="corrected">
       {{ return_fields(return_to, return_item) }}
-      <div class="form-field"><label class="pk-label" for="title">标题</label><input class="pk-input" id="title" name="title" value="{{ item.title }}" required maxlength="60"></div>
+      <div class="form-field"><label class="pk-label" for="title">标题</label><input class="pk-input" id="title" name="title" value="{{ item.title }}" required maxlength="{{ form_limits.title }}"></div>
       <div class="form-field"><label class="pk-label" for="start_time">开始</label><input class="pk-input" id="start_time" type="datetime-local" name="start_time" value="{{ item.start_at | input_time }}"></div>
       <div class="form-field"><label class="pk-label" for="deadline">截止</label><input class="pk-input" id="deadline" type="datetime-local" name="deadline" value="{{ item.deadline_at | input_time }}"></div>
-      <div class="form-field"><label class="pk-label" for="location">地点</label><input class="pk-input" id="location" name="location" value="{{ item.location or '' }}" maxlength="100"></div>
-      <div class="form-field"><label class="pk-label" for="action_required">需要做</label><input class="pk-input" id="action_required" name="action_required" value="{{ item.action_required or '' }}" maxlength="200"></div>
+      <div class="form-field"><label class="pk-label" for="location">地点</label><input class="pk-input" id="location" name="location" value="{{ item.location or '' }}" maxlength="{{ form_limits.location }}"></div>
+      <div class="form-field"><label class="pk-label" for="action_required">需要做</label><input class="pk-input" id="action_required" name="action_required" value="{{ item.action_required or '' }}" maxlength="{{ form_limits.action }}"></div>
       <div><button type="submit" class="pk-btn" data-variant="secondary">保存纠正</button></div>
     </form>
   </details>

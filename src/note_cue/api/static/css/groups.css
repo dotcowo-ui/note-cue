@@ -98,3 +98,7 @@
   .group-row-head { display: none; }
   .group-cell-count { display: none; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .group-row, .tier-option { transition: none; }
+}

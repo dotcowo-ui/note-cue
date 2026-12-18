@@ -15,7 +15,7 @@ from note_cue.app_context import build_context
 from note_cue.clock import from_local, now_millis, to_local
 from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus, UpsertChange, Urgency
 from note_cue.consts.time_consts import MILLIS_PER_DAY, MILLIS_PER_HOUR
-from note_cue.consts.web_consts import HomePage, ItemSortField, UiLayout
+from note_cue.consts.web_consts import SESSION_COOKIE_NAME, HomePage, ItemSortField, UiLayout
 from note_cue.dao import feedback_dao, item_dao
 from note_cue.dao.item_dao import ItemQuery
 from note_cue.model.orm import Base, Feedback, NoticeItem
@@ -402,3 +402,45 @@ async def test_page_beyond_last_redirects(web) -> None:
     assert (await client.get(response.headers["location"])).status_code == 200
     response = await client.get("/items?status=confirmed&page=9")
     assert response.headers["location"] == "/items?status=confirmed&sort=created&page_size=20&page=1"
+
+
+# ---- 会话版本被吊销的 Cookie：外壳按未登录渲染 ----
+
+
+async def test_revoked_cookie_renders_bare_shell(web, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, context = web
+    old_cookie = client.cookies[SESSION_COOKIE_NAME]
+    token = await _csrf(client, "/settings")
+    assert (await client.post("/logout", data={"csrf_token": token})).status_code == 303
+    client.cookies.clear()
+    client.cookies.set(SESSION_COOKIE_NAME, old_cookie)
+    shell_reads: list[str] = []
+
+    async def record_nav_counts():
+        shell_reads.append("nav_counts")
+
+    async def record_ui_preferences():
+        shell_reads.append("ui")
+
+    monkeypatch.setattr(context.dashboard, "nav_counts", record_nav_counts)
+    monkeypatch.setattr(context.app_settings, "get_ui_preferences", record_ui_preferences)
+    page = await client.get("/login")
+    assert page.status_code == 200 and 'class="sidebar"' not in page.text
+    assert shell_reads == []
+
+
+async def test_repeating_same_deadline_is_not_reschedule(session_factory) -> None:
+    await _seed_raw(session_factory, 2)
+    service = ItemService(session_factory, TZ)
+    start, deadline = _when(5 * MILLIS_PER_DAY), _when(6 * MILLIS_PER_DAY)
+    created = await service.upsert(
+        _candidate("A", raw_ids=[1]), _outcome(title="班会：寒假实践分组", start_time=start, deadline=deadline)
+    )
+    # 改期通知只重复了原有截止、没给开始时间：时间并没有变
+    repeated = await service.upsert(
+        _candidate("B", raw_ids=[2]), _outcome(title="班会改期", category="schedule_change", deadline=deadline)
+    )
+    assert repeated.item_id == created.item_id and repeated.change == UpsertChange.MERGED
+    async with session_factory() as session:
+        item = await session.get(NoticeItem, created.item_id)
+    assert item.reschedule_count == 0 and item.previous_deadline_at is None and item.start_at is not None

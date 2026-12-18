@@ -147,3 +147,7 @@
 .detail-week-day[data-state="previous"] { border-style: dashed; border-color: var(--muted-foreground); }
 .detail-week-day[data-state="anchor"] { background: var(--primary); color: var(--primary-foreground); }
 .detail-week-day[data-state="anchor"] .detail-week-date { color: var(--primary-foreground); }
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-correct-chevron { transition: none; }
+}

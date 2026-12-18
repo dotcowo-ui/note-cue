@@ -14,7 +14,7 @@ from tests.test_web import _settings
 LITERAL_MAXLENGTH_PATTERN = re.compile(r'maxlength="\d+"')
 ACCENT_LIST_PATTERN = re.compile(r"ACCENT_VALUES = \[([^\]]+)\]")
 TEMPLATE_ACCENTS_PATTERN = re.compile(r"for accent in \[([^\]]+)\]")
-OWNED_TEMPLATES = ("login.html", "settings.html", "groups.html", "error.html")
+OWNED_TEMPLATES = ("login.html", "settings.html", "groups.html", "error.html", "base.html", "_item_detail.html")
 
 
 def _names(raw: str) -> list[str]:

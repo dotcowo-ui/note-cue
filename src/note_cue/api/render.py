@@ -6,12 +6,12 @@ from fastapi import Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from note_cue.api.deps import get_context
+from note_cue.api.security import is_session_valid
 from note_cue.consts.web_consts import (
     CSRF_FORM_FIELD,
     MAX_CSRF_FIELD_LENGTH,
     RETURN_PATHS,
     RETURN_QUERY_KEYS,
-    SESSION_USER_KEY,
     ReturnTo,
 )
 from note_cue.service.dashboard_service import BoardSnapshot
@@ -61,14 +61,17 @@ async def render_page(
         snapshot: 调用方已经载入的看板快照，导航计数直接取它的，省掉计数查询。
 
     Raises:
-        DAOError: 读取外观偏好或导航计数失败。
+        DAOError: 读取会话版本号、外观偏好或导航计数失败。
     """
     app_context = get_context(request)
     values: dict[str, Any] = {
         "onebot_connected": app_context.sync.is_connected,
         "return_query": lambda return_to: return_query(request, return_to),
     }
-    if request.session.get(SESSION_USER_KEY) is True:
+    # 与 require_login 同一套判断：会话版本被吊销的旧 Cookie 按未登录渲染，外壳不读偏好和计数
+    is_logged_in = await is_session_valid(request)
+    values["is_session_valid"] = is_logged_in
+    if is_logged_in:
         values["ui"] = ui or await app_context.app_settings.get_ui_preferences()
         # 有快照时直接用它带的计数；没有时只跑几条 COUNT，不为侧栏两个数字载入事务列表
         values["nav_counts"] = snapshot.nav_counts() if snapshot else await app_context.dashboard.nav_counts()

@@ -12,6 +12,9 @@
 6. **跳转**：反馈后的去向只能是 `ReturnTo` 枚举值；不要把用户输入拼进跳转地址。
 7. **代码规约**：不写魔法值（提成常量）；公开函数写 docstring；不吞异常；测试里不写像密钥的字面量（运行时用 `secrets` 生成）。
 8. 板式（聚焦 / 分诊）与主题（浅 / 深）互相独立：每种板式都要在两种主题下检查。
+9. **会话**：会话带版本号（`app_setting.session_version`，会话里是 `SESSION_VERSION_KEY`），登出时递增，旧 Cookie 和升级前没有版本号的 Cookie 一律按未登录处理。登录态统一用 `api/security.py` 的 `is_session_valid`（`require_login` 与 `render_page` 都用它）；模板里用 `render_page` 给出的 `is_session_valid`，不要自己读 `request.session`。
+10. **请求体上限**：`MAX_REQUEST_BODY_BYTES`（1 MB），超出返回 413，带安全响应头。
+11. **动效**：样式里的 `transition` / `animation` 都要在 `@media (prefers-reduced-motion: reduce)` 里对同一选择器关掉，`tests/test_reduced_motion.py` 逐个样式文件检查。
 
 ## 路由与模板
 
@@ -47,8 +50,8 @@
 
 - `_macros.html`（导入要 `with context`）：`csrf_field` `category_pill` `time_chip` `reschedule_pill` `reschedule_compare`（开始、截止分别比较，只输出变了的那项）`urgency_mark` `feedback_button` `return_fields` `day_dots` `pager` `empty_state`。
 - `_icons.html`：`icon(name)`、`badge(value)`。可用图标名见文件里的 `ICON_PATHS`。
-- 过滤器：`label` `kind_label` `sort_label` `bucket_label` `scope_label` `layout_label` `home_label` `badge_variant` `mask_id` `mask_email` `display_time`（`2026-12-18 14:00`）`moment`（`今天 14:00` / `12月18日 14:00`）`clock`（`14:00`）`short_time`（`12-18 14:00`）`input_time`。
-- 全局函数：`page_url(request, key=value, …)` 返回当前地址并替换查询参数（值为 `none` 表示去掉），`csrf_token(request)`；页面变量 `return_query(return_to)` 给出反馈表单要带回列表页的查询参数（`return_fields` 宏内部用）。
+- 过滤器：`label` `kind_label` `sort_label` `bucket_label` `scope_label` `layout_label` `home_label` `badge_variant` `mask_id` `display_time`（`2026-12-18 14:00`）`moment`（`今天 14:00` / `12月18日 14:00`）`clock`（`14:00`）`short_time`（`12-18 14:00`）`input_time`。
+- 全局函数：`page_url(request, key=value, …)` 返回当前地址并替换查询参数（值为 `none` 表示去掉），`csrf_token(request)`。全局变量：`form_limits`（`password` `search` `title` `location` `action`，输入框 `maxlength` 一律用它，与服务端校验同一组常量；`tests/test_template_consts.py` 检查模板里不写死数字）、`MICRO_USD_PER_USD`（微美元换算，模板里不写死 `1000000`）；页面变量 `return_query(return_to)` 给出反馈表单要带回列表页的查询参数（`return_fields` 宏内部用）。
 - `base.html` 的块：`title` `styles` `scripts` `content` `content_class`（填 ` content-fill` 让内容区铺满整屏、自己管滚动）。
 
 ## 样式
@@ -78,6 +81,10 @@
 | D 详情 / 设置 / 群分级 | `templates/_item_detail.html` `item_detail.html` `settings.html` `groups.html` `login.html` `qq.html` `error.html` `css/detail.css` `css/settings.css` `css/groups.css` `js/appearance.js` `tests/test_detail_settings_pages.py` |
 
 `_item_detail.html` 由 D 负责，B 的右栏直接 `include` 它（已传入 `detail` 和 `return_to`），B 只管右栏的容器、滚动和底部操作条的位置。
+
+## 迁移
+
+- `d4a7e2c9f613`：`notification_log.item_id` 建索引 `idx_notification_log_item`（接在 `b2c8d5f1a934` 之后，可升可降）。
 
 ## 环境
 

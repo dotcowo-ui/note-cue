@@ -132,7 +132,7 @@ button { font: inherit; }
   transition: transform var(--duration-base) ease, opacity 400ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
-  .top-progress-bar { transition: none; }
+  .top-progress-bar, .nav-item { transition: none; }
 }
 
 /* ---------------- Narrow screens ---------------- */

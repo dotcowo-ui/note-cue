@@ -54,6 +54,20 @@ def verify_csrf(request: Request, submitted: str) -> None:
         raise CsrfError("invalid csrf token")
 
 
+async def is_session_valid(request: Request) -> bool:
+    """会话是否处于有效的登录态：带登录标记，且会话版本号与库里的当前值一致。
+
+    只做判断，不改会话；吊销后的清理由 ``require_login`` 负责。
+
+    Raises:
+        DAOError: 读取会话版本号失败。
+    """
+    if request.session.get(SESSION_USER_KEY) is not True:
+        return False
+    current = await get_context(request).app_settings.get_session_version()
+    return request.session.get(SESSION_VERSION_KEY) == current
+
+
 async def require_login(request: Request) -> None:
     """FastAPI 依赖：未登录或会话已被吊销时抛出 ``LoginRequiredError``，由异常处理器重定向到登录页。
 
@@ -66,8 +80,7 @@ async def require_login(request: Request) -> None:
     """
     if request.session.get(SESSION_USER_KEY) is not True:
         raise LoginRequiredError()
-    current = await get_context(request).app_settings.get_session_version()
-    if request.session.get(SESSION_VERSION_KEY) != current:
+    if not await is_session_valid(request):
         request.session.clear()
         raise LoginRequiredError()
 

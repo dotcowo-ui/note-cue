@@ -147,3 +147,7 @@
 @media (max-width: 768px) {
   .triage { --triage-gutter: var(--space-gap); --triage-pane-x: var(--space-section); }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-filter, .triage-row { transition: none; }
+}
