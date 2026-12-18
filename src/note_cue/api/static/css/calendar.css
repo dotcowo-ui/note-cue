@@ -237,6 +237,7 @@ div.cal-event[data-ghost] .event-title { font-weight: var(--font-weight-normal);
   display: inline-grid; place-content: center; min-width: 1.5rem; height: 1.5rem; padding: 0 var(--space-1-5);
   border-radius: var(--radius-full); background: var(--primary-soft); color: var(--primary); font-size: var(--text-sm);
 }
+.pending-note { font-size: var(--text-xs); }
 .pending-list { display: grid; align-content: start; gap: var(--space-gap); min-height: 0; overflow-y: auto; padding: 2px; }
 .pending-card {
   /* 面板只有 280px 宽，卡片内边距取 --space-card 的一半（8 / 12 / 16px），仍随密度变化 */

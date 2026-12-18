@@ -388,9 +388,9 @@ async def test_calendar_request_loads_active_items_once(web, monkeypatch: pytest
     calls: list[int] = []
     original = item_dao.list_active
 
-    async def counting(session, limit):
-        calls.append(limit)
-        return await original(session, limit)
+    async def counting(session, *args, **kwargs):
+        calls.append(args)
+        return await original(session, *args, **kwargs)
 
     monkeypatch.setattr(item_dao, "list_active", counting)
     assert (await client.get("/calendar")).status_code == 200
@@ -434,3 +434,47 @@ async def test_overflow_entry_renders_without_js(web) -> None:
     assert "+2" in html
     assert all(f"并发讲座{index}" in html for index in range(MAX_LANES + 1))
     assert not INLINE_PATTERN.search(html)
+
+
+async def test_reschedule_compare_line_only_when_something_moved(web) -> None:
+    """改期对比行：开始没变只改了截止时只比截止；两边都没变时不留空行。"""
+    client, context = web
+    async with context.session_factory() as session:
+        session.add_all(
+            [
+                _item(
+                    "只改截止",
+                    start_at=_at(16, 9),
+                    previous_start_at=_at(16, 9),
+                    deadline_at=_at(19, 18),
+                    previous_deadline_at=_at(18, 18),
+                    reschedule_count=1,
+                ),
+                _item("没有变化", start_at=_at(17, 9), previous_start_at=_at(17, 9), reschedule_count=1),
+            ]
+        )
+        await session.commit()
+    html = (await client.get("/calendar?date=2026-12-16")).text
+    assert not re.search(r'<p class="event-card-line">\s*</p>', html)
+    compares = re.findall(r'<span class="reschedule-compare[^"]*">(.*?)</span>\s*</p>', html, re.S)
+    texts = [re.sub(r"<[^>]+>", " ", compare) for compare in compares]
+    assert not [text for text in texts if "12月16日 09:00" in text]
+    assert [text for text in texts if "今天 18:00" in text and "明天 18:00" in text]
+
+
+async def test_pending_panel_and_next_survive_truncated_snapshot(session_factory, monkeypatch) -> None:
+    """快照被截断时：面板标题用真实的待确认总数，「下一件事」仍是最近的未来事务。"""
+    monkeypatch.setattr(dashboard_service, "MAX_AGENDA_ITEMS", 2)
+    await _add(
+        session_factory,
+        _item("早就过了一", start_at=_at(1, 9)),
+        _item("早就过了二", start_at=_at(2, 9)),
+        _item("早就过了三", start_at=_at(3, 9)),
+        _item("下周的会", start_at=_at(22, 9), status=ItemStatus.CONFIRMED),
+        _item("没有时间"),
+    )
+    page = await _page(session_factory)
+    assert page.pending_total == 4
+    assert page.is_pending_truncated
+    assert len(page.pending) < page.pending_total
+    assert page.next_view is not None and page.next_view.item.title == "下周的会"
