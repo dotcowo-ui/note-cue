@@ -124,6 +124,15 @@ docker compose --profile llbot up -d
 
 LLBot 以纯协议模式运行（单个容器、无需特权）。QQ 号和 LLBot Auth Token 都不写进配置文件：在看板「QQ 接入」页填入 Auth Token（交给 LLBot 保存与校验），扫码登录，之后可以随时退出换号，登录过的账号可以免扫码切回。LLBot 的 WebUI 口令由 note-cue 首次连接时自动生成，加密保存在本机数据库。详见 [docs/m0-runbook.md](docs/m0-runbook.md)。
 
+### 登录设备类型
+
+「QQ 接入」页的「登录设备类型」决定 LLBot 登录时假装成哪种 QQ 客户端：Linux、macOS、Windows 电脑和 Android 手表扫码登录；iPad、iPhone、鸿蒙 Pad、鸿蒙手机用 QQ 账号密码登录。能选哪些类型取决于 Auth Token 的授权范围，只能在未登录时切换，切换后要重新登录，不同类型的登录记录分开保存。手表拿不到群历史消息和群成员列表，断线补漏会失效；iPhone 和鸿蒙手机会与手机 QQ 互踢；其余类型会不会把你自己的电脑或手机 QQ 挤下线，未验证。
+
+- 这个设置只存在 LLBot 的插件配置里（`data/llbot/instances/default/plugins.json`），note-cue 不另存一份。
+- `compose.yaml` **不要**加 `NTQQ_PROTOCOL` 环境变量：LLBot 每次启动都会把它写进插件配置，容器一重启就会覆盖页面上的选择。
+- 账号密码登录时，QQ 密码只在那一次请求里转交给 LLBot，note-cue 不保存、不记日志。为避免连续输错导致 QQ 账号被风控，每个 QQ 号和全部账号合计各自 10 分钟内最多发起 5 次。
+- 需要滑块验证时，页面给出 LLBot 自带的验证中转页（`captcha.luckylillia.com`）链接，在新标签页完成即可，看板本身不加载第三方脚本；需要新设备验证时，用已登录这个号的手机 QQ 扫页面上的码。
+
 ## 运行设置
 
 模型（API Key、接口地址、模型名、每日费用上限）、邮件（收件地址、SMTP）和 Bark 都可以在看板「设置」页修改，保存后立即生效，不需要重启；`.env` 里的同名配置只是初始值。每一项都有测试按钮（测试模型连接、发送测试邮件、发送测试推送），每分钟最多一次。

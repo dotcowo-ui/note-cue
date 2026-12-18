@@ -4,6 +4,8 @@ QQ 号与 Auth Token 都不写进配置文件：Auth Token 由 LLBot 自己保�
 """
 
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from note_cue.consts.llbot_consts import (
@@ -14,6 +16,14 @@ from note_cue.consts.llbot_consts import (
     AuthTokenValidation,
     QqLoginStage,
     WebuiAuthReason,
+)
+from note_cue.consts.qq_device_consts import (
+    MAX_LLBOT_MESSAGE_LENGTH,
+    QRCODE_MIN_EXPIRE_SECONDS,
+    QRCODE_RETRY_BASE_SECONDS,
+    QRCODE_RETRY_MAX_SECONDS,
+    QRCODE_STALE_MESSAGE,
+    SIGN_REJECTED_HINT_FAILURES,
 )
 from note_cue.manager.llbot_client import (
     LlbotClient,
@@ -50,6 +60,9 @@ class QqLoginView:
         qrcode: 登录二维码的 PNG data URL；取不到时为空串。
         qrcode_expire_seconds: 二维码剩余有效秒数。
         quick_accounts: 登录过的账号。
+        qrcode_error: 最近一次取码失败时 LLBot 给出的原因。
+        is_sign_rejected_suspected: Auth Token 校验通过却连续取不到码，可能是签名服务拒绝。
+        is_password_device: 当前设备类型走账号密码登录，不取二维码。
     """
 
     stage: QqLoginStage
@@ -60,24 +73,37 @@ class QqLoginView:
     qrcode: str = ""
     qrcode_expire_seconds: int = 0
     quick_accounts: tuple[QuickLoginAccount, ...] = field(default_factory=tuple)
+    qrcode_error: str = ""
+    is_sign_rejected_suspected: bool = False
+    is_password_device: bool = False
 
 
 class QqLoginService:
     """QQ 接入服务。"""
 
-    def __init__(self, client: LlbotClient) -> None:
+    def __init__(self, client: LlbotClient, clock: Callable[[], float] = time.monotonic) -> None:
         """
         Args:
             client: LLBot WebUI 客户端。
+            clock: 单调时钟，用于取码失败退避，便于测试注入。
         """
         self._client = client
+        self._clock = clock
+        self._qrcode_failures = 0
+        self._qrcode_retry_at = 0.0
+        self._qrcode_error = ""
 
     async def current_stage(self) -> QqLoginStage:
         """只取阶段，供页面轮询；不拉二维码。"""
         return (await self.view(should_load_qrcode=False)).stage
 
-    async def view(self, should_load_qrcode: bool = True) -> QqLoginView:
-        """汇总当前状态；处于待扫码阶段时附带二维码与登录过的账号。"""
+    async def view(self, should_load_qrcode: bool = True, is_password_device: bool = False) -> QqLoginView:
+        """汇总当前状态；处于待扫码阶段时附带二维码与登录过的账号。
+
+        Args:
+            should_load_qrcode: 是否加载二维码与登录过的账号（页面轮询只要阶段，传 False）。
+            is_password_device: 当前设备类型走账号密码登录：不取二维码，只加载登录过的账号。
+        """
         try:
             status = await self._client.get_auth_token_status()
         except LlbotUnreachableError:
@@ -97,13 +123,22 @@ class QqLoginService:
             return QqLoginView(QqLoginStage.CHECKING_AUTH_TOKEN, message=message)
         if not should_load_qrcode:
             return QqLoginView(QqLoginStage.NEED_SCAN, message=message)
-        qrcode, expire_seconds = await self._load_qrcode(should_refresh=False)
+        if is_password_device:
+            return QqLoginView(
+                QqLoginStage.NEED_SCAN,
+                message=message,
+                quick_accounts=await self._load_quick_accounts(),
+                is_password_device=True,
+            )
+        qrcode, expire_seconds = await self._load_qrcode_with_backoff()
         return QqLoginView(
             QqLoginStage.NEED_SCAN,
             message=message,
             qrcode=qrcode,
             qrcode_expire_seconds=expire_seconds,
             quick_accounts=await self._load_quick_accounts(),
+            qrcode_error="" if qrcode else self._qrcode_error,
+            is_sign_rejected_suspected=not qrcode and self._qrcode_failures >= SIGN_REJECTED_HINT_FAILURES,
         )
 
     async def submit_auth_token(self, token: str) -> None:
@@ -116,12 +151,17 @@ class QqLoginService:
         logger.info("llbot auth token submitted")
 
     async def refresh_qrcode(self) -> None:
-        """要求 LLBot 换一张新的登录二维码。
+        """要求 LLBot 换一张新的登录二维码（用户手动触发，不受失败退避限制）。
 
         Raises:
             LlbotError: LLBot 不可达或拉码失败。
         """
-        await self._client.get_login_qrcode(should_refresh=True)
+        try:
+            await self._client.get_login_qrcode(should_refresh=True)
+        except LlbotError as e:
+            self._record_qrcode_failure(e)
+            raise
+        self._record_qrcode_success()
 
     async def quick_login(self, index: int) -> None:
         """用第 ``index`` 个登录过的账号免扫码登录。
@@ -156,11 +196,14 @@ class QqLoginService:
             QqLoginStage.ONLINE, uin=uin if QQ_UIN_PATTERN.fullmatch(uin) else "", nick=str(info.get("nick") or "")
         )
 
-    async def _load_qrcode(self, should_refresh: bool) -> tuple[str, int]:
+    async def _load_qrcode_with_backoff(self) -> tuple[str, int]:
+        """页面加载时取码；上次失败后的退避期内不再请求 LLBot，避免失败时被反复重载放大成高频请求。"""
+        if self._clock() < self._qrcode_retry_at:
+            return "", 0
         try:
-            data = await self._client.get_login_qrcode(should_refresh)
+            data = await self._client.get_login_qrcode(False)
         except LlbotError as e:
-            logger.warning("llbot login qrcode failed: %s", type(e).__name__)
+            self._record_qrcode_failure(e)
             return "", 0
         image = str(data.get("pngBase64QrcodeData") or "")
         is_valid = len(image) <= MAX_QRCODE_DATA_URL_LENGTH and QRCODE_DATA_URL_PATTERN.fullmatch(image) is not None
@@ -168,7 +211,32 @@ class QqLoginService:
             logger.warning("llbot returned an unexpected qrcode payload, length=%d", len(image))
             return "", 0
         expire = data.get("expireTime")
-        return image, expire if isinstance(expire, int) and expire > 0 else 0
+        expire_seconds = expire if isinstance(expire, int) and not isinstance(expire, bool) and expire > 0 else 0
+        if 0 < expire_seconds < QRCODE_MIN_EXPIRE_SECONDS:
+            self._record_qrcode_failure(None)
+            return "", 0
+        self._record_qrcode_success()
+        return image, expire_seconds
+
+    def _record_qrcode_failure(self, error: LlbotError | None) -> None:
+        self._qrcode_failures += 1
+        backoff = QRCODE_RETRY_BASE_SECONDS * 2 ** (self._qrcode_failures - 1)
+        self._qrcode_retry_at = self._clock() + min(backoff, QRCODE_RETRY_MAX_SECONDS)
+        if error is None:
+            self._qrcode_error = QRCODE_STALE_MESSAGE
+        else:
+            message = error.message if isinstance(error, LlbotRequestError) else ""
+            self._qrcode_error = message[:MAX_LLBOT_MESSAGE_LENGTH]
+        logger.warning(
+            "llbot login qrcode unavailable: %s, failures=%d",
+            type(error).__name__ if error else "stale",
+            self._qrcode_failures,
+        )
+
+    def _record_qrcode_success(self) -> None:
+        self._qrcode_failures = 0
+        self._qrcode_retry_at = 0.0
+        self._qrcode_error = ""
 
     async def _load_quick_accounts(self) -> tuple[QuickLoginAccount, ...]:
         try:
