@@ -85,8 +85,8 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
           {% if chip.is_ghost %}
           <span class="deadline-chip" data-ghost {{ state_attrs(chip) }} title="原定截止 {{ chip.time_text }}：{{ chip.view.item.title }}">{{ icon('flag') }}<span class="deadline-text">原定 <span class="numeric">{{ chip.time_text }}</span></span></span>
           {% else %}
-          <details class="cal-pop deadline-chip" {{ state_attrs(chip) }}>
-            <summary>{{ icon('flag') }}<span class="deadline-text"><span class="numeric">{{ chip.time_text }}</span> {{ chip.view.item.title }}</span>{% if chip.view.tone == 'danger' %}{{ time_chip(chip.view) }}{% endif %}</summary>
+          <details class="cal-pop deadline-chip" {{ state_attrs(chip) }}{% if chip.view.tone == 'danger' %} data-overdue{% endif %}>
+            <summary title="{{ chip.view.relative_text }}">{{ icon('flag') }}<span class="deadline-text"><span class="numeric">{{ chip.time_text }}</span> {{ chip.view.item.title }}</span></summary>
             {{ event_card(chip.view) }}
           </details>
           {% endif %}
