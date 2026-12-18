@@ -26,11 +26,16 @@
 <span class="urgency-mark" data-urgency="{{ urgency }}" title="{{ urgency | label }}"><i></i><i></i><i></i><i></i><span class="visually-hidden">{{ urgency | label }}</span></span>
 {%- endmacro %}
 
-{# 改期前后对比：有原定时间才输出。 #}
+{# 改期前后对比：开始、截止分别比较，只输出原定时间与现在不同的那一项；两项都没变时不输出。 #}
 {% macro reschedule_compare(item) -%}
-{% set previous = item.previous_start_at or item.previous_deadline_at %}
-{% if previous %}
-<span class="reschedule-compare numeric"><s>{{ previous | moment }}</s>{{ icon('arrow-right') }}<span>{{ (item.start_at or item.deadline_at) | moment }}</span></span>
+{% set start_moved = item.previous_start_at is not none and item.start_at is not none and item.previous_start_at != item.start_at %}
+{% set deadline_moved = item.previous_deadline_at is not none and item.deadline_at is not none and item.previous_deadline_at != item.deadline_at %}
+{% if start_moved or deadline_moved %}
+{% set deadline_prefix = '截止 ' if start_moved else '' %}
+<span class="reschedule-compare numeric">
+{%- if start_moved %}<s>{{ item.previous_start_at | moment }}</s>{{ icon('arrow-right') }}<span>{{ item.start_at | moment }}</span>{% endif -%}
+{%- if deadline_moved %}<s>{{ deadline_prefix }}{{ item.previous_deadline_at | moment }}</s>{{ icon('arrow-right') }}<span>{{ deadline_prefix }}{{ item.deadline_at | moment }}</span>{% endif -%}
+</span>
 {% endif %}
 {%- endmacro %}
 

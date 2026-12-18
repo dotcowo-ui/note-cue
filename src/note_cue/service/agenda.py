@@ -302,12 +302,21 @@ def week_of(day: date) -> list[date]:
 def detail_week(view: ItemView, now: int, tz: ZoneInfo) -> list[DetailDay]:
     """详情页的周条：锚点所在的那一周（周一到周日），没有锚点时取本周。
 
-    标出今天、锚点日，以及改期前原定时间所在的日子（不在这一周就都不标）。
+    标出今天、锚点日，以及改期前原定时间所在的日子（不在这一周就都不标；与现在时间相同的原定时间不标）。
     """
     today = to_local(now, tz).date()
     anchor_day = to_local(view.anchor_at, tz).date() if view.anchor_at is not None else None
-    previous_times = (view.item.previous_start_at, view.item.previous_deadline_at)
-    previous_days = {to_local(value, tz).date() for value in previous_times if value is not None}
+    item = view.item
+    # 原定时间与现在的时间相同（旧数据里没改的字段也写了原定时间）时不算原定日
+    previous_times = (
+        (item.previous_start_at, item.start_at),
+        (item.previous_deadline_at, item.deadline_at),
+    )
+    previous_days = {
+        to_local(previous, tz).date()
+        for previous, current in previous_times
+        if previous is not None and previous != current
+    }
     return [
         DetailDay(
             day=day,

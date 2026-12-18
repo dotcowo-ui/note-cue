@@ -14,10 +14,12 @@ from note_cue.dao.errors import wrap_dao_errors
 from note_cue.model.orm import Feedback, ItemSource, NoticeItem, RawMessage
 
 SORT_COLUMNS = {
-    ItemSortField.CREATED: NoticeItem.gmt_create.desc(),
-    ItemSortField.START: NoticeItem.start_at.asc(),
-    ItemSortField.DEADLINE: NoticeItem.deadline_at.asc(),
+    ItemSortField.CREATED: (NoticeItem.gmt_create.desc(),),
+    # SQLite 升序时 NULL 在前：按时间排序时先按「是否没有时间」排，无时间的放最后
+    ItemSortField.START: (NoticeItem.start_at.is_(None), NoticeItem.start_at.asc()),
+    ItemSortField.DEADLINE: (NoticeItem.deadline_at.is_(None), NoticeItem.deadline_at.asc()),
 }
+"""各排序方式的 ORDER BY 表达式；同序时再按 id 新的在前。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +149,7 @@ async def list_page(session: AsyncSession, query: ItemQuery) -> tuple[list[Notic
     base = _filtered(query)
     total = int(await session.scalar(select(func.count()).select_from(base.subquery())) or 0)
     statement = (
-        base.order_by(SORT_COLUMNS[query.sort], NoticeItem.id.desc())
+        base.order_by(*SORT_COLUMNS[query.sort], NoticeItem.id.desc())
         .offset((query.page - 1) * query.page_size)
         .limit(query.page_size)
     )
