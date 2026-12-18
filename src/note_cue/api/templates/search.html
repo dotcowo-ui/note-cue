@@ -1,26 +1,32 @@
 {# 搜索结果页。变量：listing (ListPage，不分组)、keyword（已去掉首尾空白的搜索词）。 #}
 {% extends "base.html" %}
-{% from "_macros.html" import category_pill, time_chip, pager, empty_state with context %}
-{% block title %}搜索 · note-cue{% endblock %}
+{% from "_macros.html" import pager, empty_state with context %}
+{% from "lists/_focus_row.html" import focus_row with context %}
+{% block title %}{% if keyword %}{{ keyword }} · {% endif %}搜索 · note-cue{% endblock %}
 {% block styles %}<link rel="stylesheet" href="/static/css/focus.css">{% endblock %}
 {% block content %}
-<header class="page-header">
-  <div class="page-heading">
-    <h1 class="page-title">搜索</h1>
-    <p class="page-subtitle">{% if keyword %}「{{ keyword }}」共 {{ listing.total }} 条{% else %}在左侧输入关键词，按标题和摘要查找。{% endif %}</p>
+<div class="focus-layout focus-layout-single">
+  <div class="focus-main">
+    <header class="page-header focus-header">
+      <div class="page-heading">
+        <h1 class="page-title focus-title">{% if keyword %}「{{ keyword }}」{% else %}搜索{% endif %}</h1>
+        <p class="page-subtitle focus-subtitle numeric">{% if keyword %}搜索结果共 {{ listing.total }} 条{% else %}按标题和摘要查找事务{% endif %}</p>
+      </div>
+    </header>
+    <div class="agenda">
+      <section class="agenda-section">
+        {% if listing.views %}
+        <ul class="agenda-list">
+          {% for view in listing.views %}{{ focus_row(view, 'items', show_check=true, show_status=true) }}{% endfor %}
+        </ul>
+        {% elif keyword %}
+        {{ empty_state('没有找到与「' ~ keyword ~ '」相关的事务，换个关键词试试。') }}
+        {% else %}
+        {{ empty_state('在左侧搜索框输入关键词，按 ⌘K 可以快速聚焦。') }}
+        {% endif %}
+      </section>
+    </div>
+    {{ pager(listing) }}
   </div>
-</header>
-<ul>
-{% for view in listing.views %}
-  <li>
-    <a class="link" href="/items/{{ view.item.id }}">{{ view.item.title }}</a>
-    <span class="muted numeric">{{ view.time_text }} · {{ view.group_label }}</span>
-    {{ time_chip(view) }} {{ category_pill(view.item.category) }}
-    <span class="pk-badge" data-variant="{{ view.item.status | badge_variant }}">{{ view.item.status | label }}</span>
-  </li>
-{% else %}
-  {% if keyword %}<li>{{ empty_state('没有找到相关事务。') }}</li>{% endif %}
-{% endfor %}
-</ul>
-{{ pager(listing) }}
+</div>
 {% endblock %}
