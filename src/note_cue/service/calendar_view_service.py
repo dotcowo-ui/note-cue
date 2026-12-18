@@ -7,12 +7,12 @@
 """
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from note_cue.clock import from_local, now_millis, to_local
+from note_cue.clock import from_local, to_local
 from note_cue.consts.agenda_consts import (
     DATE_FORMAT,
     DEADLINE_PREFIX,
@@ -45,7 +45,6 @@ from note_cue.consts.item_consts import ACTIVE_STATUSES, ItemCategory, ItemStatu
 from note_cue.consts.web_consts import (
     CALENDAR_HEATMAP_WEEKS,
     DAYS_PER_WEEK,
-    MAX_AGENDA_ITEMS,
     MAX_CALENDAR_ITEMS,
     CalendarView,
 )
@@ -53,6 +52,7 @@ from note_cue.dao import group_dao, item_dao
 from note_cue.dao.database import SessionFactory
 from note_cue.model.orm import NoticeItem
 from note_cue.service.agenda import ItemView, build_view, local_midnight, next_upcoming, week_of
+from note_cue.service.dashboard_service import BoardSnapshot
 
 FIRST_CALENDAR_DAY = date(MIN_CALENDAR_YEAR, 1, 1)
 LAST_CALENDAR_DAY = date(MAX_CALENDAR_YEAR, 12, 31)
@@ -100,6 +100,36 @@ class CalendarBlock:
 
 
 @dataclass(frozen=True, slots=True)
+class CalendarOverflow:
+    """同一时刻块太多时收起来的那些，在最后一条车道上画成「+N」，点开（``<details>``）列出它们。"""
+
+    column: int
+    slots: SlotRange
+    blocks: list[CalendarBlock]
+    """被收起的块，按时间先后。"""
+
+    @property
+    def count(self) -> int:
+        """收起的块数，即「+N」里的 N。"""
+        return len(self.blocks)
+
+    @property
+    def lane(self) -> int:
+        """总在最后一条车道。"""
+        return MAX_LANES
+
+    @property
+    def position_class(self) -> str:
+        """定位用的 class，与 ``CalendarBlock.position_class`` 同一套。"""
+        return f"slot-start-{self.slots.start} slot-span-{self.slots.span} lane-{MAX_LANES}-{MAX_LANES}"
+
+    @property
+    def is_late_column(self) -> bool:
+        """靠右的列，展开的列表要向左弹出。"""
+        return self.column >= LATE_COLUMN_START
+
+
+@dataclass(frozen=True, slots=True)
 class DeadlineChip:
     """顶部「全天 / 截止」行里的一条：只有截止时间的事务（或其改期前的原定截止时间）。"""
 
@@ -139,6 +169,9 @@ class WeekDay:
     """「12月14日」。"""
     is_today: bool
     blocks: list[CalendarBlock]
+    """网格里直接画出来的块。"""
+    overflows: list[CalendarOverflow]
+    """同一时刻块太多时收起的部分，每个重叠簇最多一个。"""
     deadlines: list[DeadlineChip]
     entries: list[AgendaEntry]
 
@@ -247,10 +280,12 @@ def slot_range(moment: datetime, duration_minutes: int) -> SlotRange:
 def assign_lanes(ranges: Sequence[SlotRange]) -> list[tuple[int, int]]:
     """同一天里时间重叠的块并排：每块分到一条车道，并给出所在重叠簇的车道总数。
 
-    贪心：按起始格排序，放进最早空出来的车道；超过 ``MAX_LANES`` 时挤进最早空出的那条。
+    贪心：按起始格排序，放进最早空出来的车道，车道数不设上限。一簇需要的车道超过 ``MAX_LANES`` 时，
+    只保留前 ``MAX_LANES - 1`` 条车道上的块，其余收起（车道记为 0），最后一条车道留给「+N」入口，
+    这样任何两个块都不会互相完全盖住。
 
     Returns:
-        与 ``ranges`` 一一对应的 (车道, 车道总数)，车道从 1 数起。
+        与 ``ranges`` 一一对应的 (车道, 车道总数)，车道从 1 数起；收起的块为 (0, ``MAX_LANES``)。
     """
     order = sorted(range(len(ranges)), key=lambda index: (ranges[index].start, -ranges[index].span, index))
     lanes_of: dict[int, int] = {}
@@ -267,21 +302,35 @@ def assign_lanes(ranges: Sequence[SlotRange]) -> list[tuple[int, int]]:
         free = [lane for lane, lane_end in enumerate(lane_ends) if lane_end <= slot.start]
         if free:
             lane = free[0]
-        elif len(lane_ends) < MAX_LANES:
+        else:
             lane_ends.append(0)
             lane = len(lane_ends) - 1
-        else:
-            lane = min(range(len(lane_ends)), key=lane_ends.__getitem__)
-        lane_ends[lane] = max(lane_ends[lane], end)
+        lane_ends[lane] = end
         lanes_of[index] = lane + 1
         clusters[-1].append(index)
         cluster_end = max(cluster_end, end)
     result = [(0, 0)] * len(ranges)
     for cluster in clusters:
         lane_count = max(lanes_of[index] for index in cluster)
+        is_overflowing = lane_count > MAX_LANES
         for index in cluster:
-            result[index] = (lanes_of[index], lane_count)
+            lane = lanes_of[index]
+            if is_overflowing:
+                result[index] = (lane if lane < MAX_LANES else 0, MAX_LANES)
+            else:
+                result[index] = (lane, lane_count)
     return result
+
+
+def overflow_slots(ranges: Sequence[SlotRange]) -> SlotRange:
+    """「+N」入口的位置：从被收起的块里最早的起始格开始，跨到其中最晚的结束格（不超过 ``MAX_SLOT_SPAN``）。
+
+    Args:
+        ranges: 被收起的那些块的格子，不能为空。
+    """
+    first = min(slot.start for slot in ranges)
+    last = max(slot.start + slot.span for slot in ranges)
+    return SlotRange(first, max(1, min(last - first, MAX_SLOT_SPAN)), is_clamped=False)
 
 
 def _clock(moment: datetime) -> str:
@@ -304,11 +353,15 @@ class _Placement:
 
 
 def _placements(view: ItemView, days: Sequence[date], tz: ZoneInfo) -> list[_Placement]:
-    """一条事务在这一周里要画的东西：开始时间块、截止条、原定时间的虚线块或虚线截止条。"""
+    """一条事务在这一周里要画的东西：开始时间块、截止条、原定时间的虚线块或虚线截止条。
+
+    开始时间与截止时间各自独立：落在这一周的都画，两者同在一周时块和截止条都有。
+    """
     item = view.item
     week = set(days)
 
     def local_in_week(millis: int | None) -> datetime | None:
+        """毫秒时间戳转成本地时间；不在这一周（或为空）时返回 None。"""
         if millis is None:
             return None
         moment = to_local(millis, tz)
@@ -317,9 +370,10 @@ def _placements(view: ItemView, days: Sequence[date], tz: ZoneInfo) -> list[_Pla
     start = local_in_week(item.start_at)
     deadline = local_in_week(item.deadline_at)
     placements: list[_Placement] = []
+    # 开始和截止各自判断是否落在这一周，分别出块（C-8：两者同在一周时截止也要显示）
     if start is not None:
         placements.append(_Placement(view, start, is_ghost=False, is_deadline=False))
-    elif deadline is not None:
+    if deadline is not None:
         placements.append(_Placement(view, deadline, is_ghost=False, is_deadline=True))
     previous_start = local_in_week(item.previous_start_at)
     if previous_start is not None and item.previous_start_at != item.start_at:
@@ -331,11 +385,25 @@ def _placements(view: ItemView, days: Sequence[date], tz: ZoneInfo) -> list[_Pla
     return placements
 
 
+def _overflows(column: int, hidden: Sequence[CalendarBlock]) -> list[CalendarOverflow]:
+    """把收起的块按重叠簇归成一个个「+N」：彼此时间相连的收在同一个入口里。"""
+    groups: list[list[CalendarBlock]] = []
+    group_end = 0
+    for block in sorted(hidden, key=lambda entry: (entry.slots.start, entry.view.item.id)):
+        block_end = block.slots.start + block.slots.span
+        if not groups or block.slots.start >= group_end:
+            groups.append([])
+            group_end = block_end
+        groups[-1].append(block)
+        group_end = max(group_end, block_end)
+    return [CalendarOverflow(column, overflow_slots([block.slots for block in group]), group) for group in groups]
+
+
 def _build_day(day: date, column: int, today: date, placements: Sequence[_Placement]) -> WeekDay:
     timed = sorted((p for p in placements if not p.is_deadline), key=lambda p: (p.moment, p.view.item.id))
     ranges = [slot_range(p.moment, EVENT_DURATION_MINUTES) for p in timed]
     lanes = assign_lanes(ranges)
-    blocks = [
+    all_blocks = [
         CalendarBlock(
             view=p.view,
             column=column,
@@ -348,6 +416,7 @@ def _build_day(day: date, column: int, today: date, placements: Sequence[_Placem
         )
         for p, slots, (lane, lane_count) in zip(timed, ranges, lanes, strict=True)
     ]
+    blocks = [block for block in all_blocks if block.lane]
     deadline_placements = sorted((p for p in placements if p.is_deadline), key=lambda p: (p.moment, p.view.item.id))
     deadlines = [
         DeadlineChip(
@@ -376,6 +445,7 @@ def _build_day(day: date, column: int, today: date, placements: Sequence[_Placem
         date_text=DATE_FORMAT.format(month=day.month, day=day.day),
         is_today=day == today,
         blocks=blocks,
+        overflows=_overflows(column, [block for block in all_blocks if not block.lane]),
         deadlines=deadlines,
         entries=entries,
     )
@@ -414,9 +484,10 @@ def now_marker(now: int, days: Sequence[date], tz: ZoneInfo) -> NowMarker | None
     return NowMarker(column=days.index(moment.date()) + 1, slot=slot + 1, text=_clock(moment))
 
 
-def _placement_day(item: NoticeItem, tz: ZoneInfo) -> date | None:
-    millis = item.start_at if item.start_at is not None else item.deadline_at
-    return None if millis is None else to_local(millis, tz).date()
+def _placement_days(item: NoticeItem, tz: ZoneInfo) -> list[date]:
+    """事务在日历上出现的日子：开始日与截止日（同一天只算一次），与周视图的出块口径一致。"""
+    times = (item.start_at, item.deadline_at)
+    return list(dict.fromkeys(to_local(millis, tz).date() for millis in times if millis is not None))
 
 
 def _heat_label(first: date, last: date) -> str:
@@ -425,11 +496,13 @@ def _heat_label(first: date, last: date) -> str:
 
 
 def build_heatmap(items: Sequence[NoticeItem], today: date, tz: ZoneInfo) -> list[HeatWeek]:
-    """从本周一起 ``CALENDAR_HEATMAP_WEEKS`` 周，每天按当天事务最多的分类上色、按件数分档。"""
+    """从本周一起 ``CALENDAR_HEATMAP_WEEKS`` 周，每天按当天事务最多的分类上色、按件数分档。
+
+    一件事务在开始日和截止日各算一次（同一天只算一次），与周视图的出块口径一致。
+    """
     by_day: dict[date, list[str]] = {}
     for item in sorted(items, key=lambda entry: (entry.start_at or entry.deadline_at or 0, entry.id)):
-        day = _placement_day(item, tz)
-        if day is not None:
+        for day in _placement_days(item, tz):
             by_day.setdefault(day, []).append(item.category)
     monday = week_of(today)[0]
     weeks: list[HeatWeek] = []
@@ -488,7 +561,7 @@ class CalendarViewService:
         self._tz = tz
 
     async def page(
-        self, view: CalendarView, anchor: date | None, *, is_showing_ignored: bool, now: int | None = None
+        self, view: CalendarView, anchor: date | None, *, is_showing_ignored: bool, snapshot: BoardSnapshot
     ) -> CalendarPage:
         """载入 ``anchor`` 所在那一周的事务、待确认面板与未来四周热力条。
 
@@ -496,12 +569,13 @@ class CalendarViewService:
             view: 周视图或日程视图。
             anchor: 这一周里的任意一天；None 表示今天。调用方保证在 ``is_day_in_range`` 范围内。
             is_showing_ignored: 是否也显示已忽略的事务。
-            now: 「现在」的毫秒时间戳，测试时注入；缺省取系统时间。
+            snapshot: 本次请求已经载入的看板快照。「现在」取它的 ``now``，待确认面板和「下一件事」用它的
+                活跃事务，导航计数也用同一份，一次请求只查一次活跃事务。
 
         Raises:
             DAOError: 查询失败。
         """
-        now = now_millis() if now is None else now
+        now = snapshot.now
         tz = self._tz
         today = to_local(now, tz).date()
         days = week_of(anchor or today)
@@ -517,9 +591,9 @@ class CalendarViewService:
             heat_items = await item_dao.list_timed_between(
                 session, heat_start, heat_end, ACTIVE_STATUSES, MAX_CALENDAR_ITEMS
             )
-            active = await item_dao.list_active(session, MAX_AGENDA_ITEMS)
             labels = await group_dao.get_group_labels(session)
         week_views = [build_view(item, now, tz, labels) for item in items]
+        active = [entry for entry in snapshot.views if not entry.is_overdue]
         return CalendarPage(
             view=view,
             today=today,
@@ -530,17 +604,13 @@ class CalendarViewService:
             days=days,
             week=build_week(week_views, days, today, tz),
             views=week_views,
-            pending=self._pending(active, now, labels),
+            pending=sorted((view for view in active if view.item.status == ItemStatus.PENDING), key=_pending_sort_key),
             previous_day=_neighbor_week(days[0], -1),
             next_day=_neighbor_week(days[0], 1),
             is_current_week=today in days,
             now_marker=now_marker(now, days, tz),
             hour_marks=hour_marks(),
             heatmap=build_heatmap(heat_items, today, tz),
-            next_view=next_upcoming([build_view(item, now, tz, labels) for item in active], now),
+            next_view=next_upcoming(active, now),
             legend=LEGEND_CATEGORIES,
         )
-
-    def _pending(self, active: Sequence[NoticeItem], now: int, labels: Mapping[int, str]) -> list[ItemView]:
-        pending = [build_view(item, now, self._tz, labels) for item in active if item.status == ItemStatus.PENDING]
-        return sorted(pending, key=_pending_sort_key)
