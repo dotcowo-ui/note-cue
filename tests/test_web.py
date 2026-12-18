@@ -9,6 +9,7 @@ from icalendar import Calendar
 
 from note_cue.api import dashboard_routes
 from note_cue.api.app import create_app
+from note_cue.api.deps import usd
 from note_cue.api.security import CooldownLimiter
 from note_cue.app_context import MissingConfigError, build_context
 from note_cue.clock import now_millis
@@ -18,9 +19,10 @@ from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatu
 from note_cue.consts.notify_consts import NotifyChannel, NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.time_consts import MILLIS_PER_DAY
-from note_cue.consts.web_consts import ItemSortField
+from note_cue.consts.web_consts import HomePage, ItemSortField, SettingsTab, UiLayout
 from note_cue.labels import KIND_LABELS, LABELS, SORT_LABELS, kind_label, label, sort_label
 from note_cue.model.orm import Base, Feedback, GroupInfo, ItemSource, NoticeItem, RawMessage
+from note_cue.service.settings_service import UiPreferences
 from tests.fakes import ScriptedCompleter
 from tests.test_notify_service import RecordingNotifier
 
@@ -31,7 +33,25 @@ XSS_TEXT = "<script>alert(1)</script> 周五晚7点直播"
 INLINE_SCRIPT_PATTERN = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>")
 TEXTAREA_PATTERN = re.compile(r"<textarea.*?</textarea>", re.S)
 INLINE_STYLE_PATTERN = re.compile(r"<style|\sstyle=|\son[a-z]+=")
-PAGES = ("/", "/groups", "/settings", "/qq")
+LIST_PAGES = ("/today", "/inbox", "/items", "/archive")
+SETTINGS_PAGES = tuple(f"/settings?tab={tab.value}" for tab in SettingsTab)
+PAGES = (*LIST_PAGES, "/calendar", "/search?q=直播", "/groups", "/qq", *SETTINGS_PAGES)
+STATIC_ASSETS = (
+    "css/app-tokens.css",
+    "css/shell.css",
+    "css/components.css",
+    "css/focus.css",
+    "css/triage.css",
+    "css/calendar.css",
+    "css/detail.css",
+    "css/settings.css",
+    "css/groups.css",
+    "js/triage.js",
+    "app.js",
+    "theme-init.js",
+    "protokit/tokens.css",
+    "protokit/components.css",
+)
 SMTP_USER = "sender@example.com"
 EXTERNAL_RESOURCE_PATTERN = re.compile(r"""(?:src|href|action)=["']?(?:https?:)?//""")
 
@@ -127,11 +147,13 @@ async def test_requires_login_and_rejects_bad_password(web) -> None:
 async def test_escaping_and_feedback(web) -> None:
     client, context, item_id = web
     await _login(client)
-    page = (await client.get("/")).text
+    home = await client.get("/")
+    assert home.status_code == 303 and home.headers["location"] == "/today"
+    page = (await client.get("/items")).text
     assert "<b>直播</b>" not in page and "&lt;b&gt;直播&lt;/b&gt;" in page
-    # 紧急度与推送类型的取值重名（digest），标签不能串
-    assert ">摘要</span>" in page and "每日摘要" not in page
     detail = (await client.get(f"/items/{item_id}")).text
+    # 紧急度与推送类型的取值重名（digest），标签不能串
+    assert ">摘要</span>" in detail and "每日摘要" not in detail
     assert "<script>alert(1)</script>" not in detail and "&lt;script&gt;" in detail
     assert "800000011" not in detail and "*0011" in detail
 
@@ -169,13 +191,24 @@ async def test_correction_validation_and_paging_limits(web) -> None:
     async with context.session_factory() as session:
         item = await session.get(NoticeItem, item_id)
     assert item.title == "期末答疑" and item.location == "C105" and item.status == ItemStatus.CONFIRMED
-    assert (await client.get("/?page_size=1000")).status_code == 422
-    assert (await client.get("/?sort=gmt_create;drop")).status_code == 422
+    assert (await client.get("/items?page_size=1000")).status_code == 422
+    assert (await client.get("/items?sort=gmt_create;drop")).status_code == 422
+    assert (await client.get("/archive?page=0")).status_code == 422
+
+
+def test_usd_filter() -> None:
+    assert usd(12300) == "$0.0123"
+    assert usd(0) == "$0.0000"
+    assert usd(1_234_567) == "$1.2346"
+    assert usd(50) == "$0.0001" and usd(49) == "$0.0000"
+    assert usd(None) == "—"
 
 
 async def test_group_tier_update(web) -> None:
     client, context, _ = web
     await _login(client)
+    page = await client.get("/groups")
+    assert page.status_code == 200 and "虚构群" in page.text
     token = await _csrf(client, "/groups")
     response = await client.post("/groups/900000001/tier", data={"tier": "ignore", "csrf_token": token})
     assert response.status_code == 303
@@ -219,34 +252,41 @@ def test_label_tables_have_no_colliding_values() -> None:
 
 
 async def test_pages_follow_strict_csp(web) -> None:
-    client, _, item_id = web
+    client, context, item_id = web
     login_page = await client.get("/login")
     policy = login_page.headers["content-security-policy"]
     assert "script-src 'self'" in policy and "style-src 'self'" in policy and "unsafe" not in policy
     await _login(client)
-    for path in (*PAGES, f"/items/{item_id}", "/login"):
-        # 邮件模板编辑框里是转义后的模板源码（文本，不是标记），检查前去掉
-        page = TEXTAREA_PATTERN.sub("", (await client.get(path)).text)
-        # 策略不允许内联脚本、内联样式和事件属性，页面里也不能出现
-        assert INLINE_SCRIPT_PATTERN.search(page) is None, path
-        assert INLINE_STYLE_PATTERN.search(page) is None, path
-        assert EXTERNAL_RESOURCE_PATTERN.search(page) is None, path
-    for asset in ("app.css", "app.js", "theme-init.js", "protokit/tokens.css", "protokit/components.css"):
+    # 两种板式渲染的是不同模板，都要检查
+    for layout in UiLayout:
+        await context.app_settings.update_ui_preferences(UiPreferences(layout, HomePage.TODAY, False))
+        for path in (*PAGES, f"/items/{item_id}", f"/today?item={item_id}", "/login"):
+            response = await client.get(path)
+            assert response.status_code == 200, (layout, path)
+            # 邮件模板编辑框里是转义后的模板源码（文本，不是标记），检查前去掉
+            page = TEXTAREA_PATTERN.sub("", response.text)
+            # 策略不允许内联脚本、内联样式和事件属性，页面里也不能出现
+            assert INLINE_SCRIPT_PATTERN.search(page) is None, (layout, path)
+            assert INLINE_STYLE_PATTERN.search(page) is None, (layout, path)
+            assert EXTERNAL_RESOURCE_PATTERN.search(page) is None, (layout, path)
+            assert f'data-layout="{layout.value}"' in page, (layout, path)
+    for asset in STATIC_ASSETS:
         assert (await client.get(f"/static/{asset}")).status_code == 200, asset
+    assert (await client.get("/static/app.css")).status_code == 404
 
 
 async def test_mail_settings_validation_and_save(web) -> None:
     client, context, _ = web
     assert (await client.get("/settings")).headers["location"] == "/login"
     await _login(client)
-    page = (await client.get("/settings")).text
+    page = (await client.get("/settings?tab=mail")).text
     assert 'value="env@example.com"' in page and "可用" in page and SMTP_USER in page
     rejected = await client.post("/settings/mail", data={"csrf_token": "x", "mail_to": "a@example.com"})
     assert rejected.status_code == 403
-    token = await _csrf(client, "/settings")
+    token = await _csrf(client, "/settings?tab=mail")
     for bad in ("not-an-email", "a@example.com\nBcc: b@example.com", "a b@example.com", "<x>@example.com"):
         response = await client.post("/settings/mail", data={"csrf_token": token, "mail_to": bad, "enabled": "on"})
-        assert response.headers["location"] == "/settings?notice=invalid", bad
+        assert response.headers["location"] == "/settings?tab=mail&notice=invalid", bad
     assert await context.app_settings.current_recipient() == "env@example.com"
     too_long = "a" * 250 + "@example.com"
     assert (await client.post("/settings/mail", data={"csrf_token": token, "mail_to": too_long})).status_code == 422
@@ -254,26 +294,29 @@ async def test_mail_settings_validation_and_save(web) -> None:
     saved = await client.post(
         "/settings/mail", data={"csrf_token": token, "mail_to": " reader@example.com ", "enabled": "on"}
     )
-    assert saved.headers["location"] == "/settings?notice=saved"
+    assert saved.headers["location"] == "/settings?tab=mail&notice=saved"
     assert await context.app_settings.current_recipient() == "reader@example.com"
-    assert 'value="reader@example.com"' in (await client.get("/settings?notice=saved")).text
+    assert 'value="reader@example.com"' in (await client.get("/settings?tab=mail&notice=saved")).text
     # 不勾选开关即关闭
     await client.post("/settings/mail", data={"csrf_token": token, "mail_to": "reader@example.com"})
     assert await context.app_settings.current_recipient() is None
     assert (await client.get("/settings?notice=bogus")).status_code == 422
+    assert (await client.get("/settings?tab=bogus")).status_code == 422
+    # 各表单只在自己的标签下渲染：其它标签看不到邮件收件地址
+    assert 'value="reader@example.com"' not in (await client.get("/settings?tab=llm")).text
 
 
 async def test_test_mail_is_rate_limited(web, mail_notifier: RecordingNotifier) -> None:
     client, _, _ = web
     await _login(client)
-    token = await _csrf(client, "/settings")
+    token = await _csrf(client, "/settings?tab=mail")
     assert (await client.post("/settings/mail/test", data={"csrf_token": "x"})).status_code == 403
     first = await client.post("/settings/mail/test", data={"csrf_token": token})
-    assert first.headers["location"] == "/settings?notice=mail_test_sent"
+    assert first.headers["location"] == "/settings?tab=mail&notice=mail_test_sent"
     second = await client.post("/settings/mail/test", data={"csrf_token": token})
-    assert second.headers["location"] == "/settings?notice=cooldown"
+    assert second.headers["location"] == "/settings?tab=mail&notice=cooldown"
     assert [message.kind for message in mail_notifier.messages] == [NotifyKind.TEST]
-    page = (await client.get("/settings")).text
+    page = (await client.get("/settings?tab=mail")).text
     assert "测试邮件" in page and "成功" in page
 
 
@@ -281,17 +324,19 @@ async def test_test_mail_skipped_without_recipient(web, mail_notifier: Recording
     client, context, _ = web
     await _login(client)
     await context.app_settings.update_mail_settings("", True)
-    token = await _csrf(client, "/settings")
+    token = await _csrf(client, "/settings?tab=mail")
     response = await client.post("/settings/mail/test", data={"csrf_token": token})
-    assert response.headers["location"] == "/settings?notice=mail_test_skipped" and mail_notifier.messages == []
+    assert (
+        response.headers["location"] == "/settings?tab=mail&notice=mail_test_skipped" and mail_notifier.messages == []
+    )
 
 
 async def test_mail_template_edit_preview_and_reset(web) -> None:
     client, context, _ = web
     await _login(client)
-    page = (await client.get("/settings")).text
+    page = (await client.get("/settings?tab=mail")).text
     assert "邮件模板" in page and "&lt;!DOCTYPE html&gt;" in page
-    token = await _csrf(client, "/settings")
+    token = await _csrf(client, "/settings?tab=mail")
     assert (await client.post("/settings/mail/template", data={"csrf_token": "x", "template": "a"})).status_code == 403
 
     # 出错或试图越出沙箱的模板不保存，错误与草稿留在页面上
@@ -302,7 +347,7 @@ async def test_mail_template_edit_preview_and_reset(web) -> None:
 
     custom = "<p>{{ heading }}</p>{% for item in items %}<h1>{{ item.title }}</h1>{% endfor %}"
     saved = await client.post("/settings/mail/template", data={"csrf_token": token, "template": custom})
-    assert saved.headers["location"] == "/settings?notice=saved"
+    assert saved.headers["location"] == "/settings?tab=mail&notice=saved"
     assert await context.app_settings.get_mail_template() == custom
 
     preview = await client.post(
@@ -313,5 +358,5 @@ async def test_mail_template_edit_preview_and_reset(web) -> None:
     assert "sandbox" in policy and "default-src 'none'" in policy and "script-src" not in policy
 
     reset = await client.post("/settings/mail/template/reset", data={"csrf_token": token})
-    assert reset.headers["location"] == "/settings?notice=template_reset"
+    assert reset.headers["location"] == "/settings?tab=mail&notice=template_reset"
     assert await context.app_settings.get_mail_template() == ""

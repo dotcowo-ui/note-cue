@@ -15,6 +15,7 @@ from note_cue.app_context import build_context
 from note_cue.config import Settings
 from note_cue.consts.notify_consts import NotifyChannel, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource, SettingKey
+from note_cue.consts.web_consts import SettingsTab
 from note_cue.manager.llm_client import LlmConfig, LlmNotConfiguredError, ReloadingLlmClient
 from note_cue.manager.secret_box import SecretBox, SecretDecryptError
 from note_cue.model.orm import AppSetting, Base
@@ -155,7 +156,7 @@ async def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 async def test_settings_page_never_echoes_secrets(web) -> None:
     client, context, _, _ = web
-    token = await _csrf(client, "/settings")
+    token = await _csrf(client, "/settings?tab=llm")
     response = await client.post(
         "/settings/llm",
         data={
@@ -166,7 +167,7 @@ async def test_settings_page_never_echoes_secrets(web) -> None:
             "api_key": DASHBOARD_KEY,
         },
     )
-    assert response.headers["location"] == "/settings?notice=saved"
+    assert response.headers["location"] == "/settings?tab=llm&notice=saved"
     smtp = await client.post(
         "/settings/smtp",
         data={
@@ -178,44 +179,78 @@ async def test_settings_page_never_echoes_secrets(web) -> None:
             "smtp_password": SMTP_PASSWORD,
         },
     )
-    assert smtp.headers["location"] == "/settings?notice=saved"
-    page = (await client.get("/settings")).text
-    for secret in (DASHBOARD_KEY, SMTP_PASSWORD, BARK_KEY, PASSWORD):
-        assert secret not in page
-    assert "已在看板设置" in page and "来自 .env" in page and 'value="0.5"' in page
+    assert smtp.headers["location"] == "/settings?tab=mail&notice=saved"
+    pages = {tab: (await client.get(f"/settings?tab={tab.value}")).text for tab in SettingsTab}
+    for page in pages.values():
+        for secret in (DASHBOARD_KEY, SMTP_PASSWORD, BARK_KEY, PASSWORD):
+            assert secret not in page
+    assert "已在看板设置" in pages[SettingsTab.LLM] and 'value="0.5"' in pages[SettingsTab.LLM]
+    assert "已在看板设置" in pages[SettingsTab.MAIL] and "来自 .env" in pages[SettingsTab.BARK]
     assert (await context.app_settings.get_llm_config()).api_key == DASHBOARD_KEY
     assert await context.app_settings.get_daily_budget() == Decimal("0.5")
     assert (await context.app_settings.get_smtp_config()).password == SMTP_PASSWORD
 
 
 @pytest.mark.parametrize(
-    ("path", "fields"),
+    ("path", "tab", "fields"),
     [
-        ("/settings/llm", {"base_url": "javascript:alert(1)", "model": "m", "daily_budget_usd": "1"}),
-        ("/settings/llm", {"base_url": "https://a.example.com", "model": "bad model", "daily_budget_usd": "1"}),
-        ("/settings/llm", {"base_url": "https://a.example.com", "model": "m", "daily_budget_usd": "-1"}),
-        ("/settings/llm", {"base_url": "https://a.example.com", "model": "m", "daily_budget_usd": "1e9"}),
+        ("/settings/llm", SettingsTab.LLM, {"base_url": "javascript:alert(1)", "model": "m", "daily_budget_usd": "1"}),
         (
             "/settings/llm",
+            SettingsTab.LLM,
+            {"base_url": "https://a.example.com", "model": "bad model", "daily_budget_usd": "1"},
+        ),
+        (
+            "/settings/llm",
+            SettingsTab.LLM,
+            {"base_url": "https://a.example.com", "model": "m", "daily_budget_usd": "-1"},
+        ),
+        (
+            "/settings/llm",
+            SettingsTab.LLM,
+            {"base_url": "https://a.example.com", "model": "m", "daily_budget_usd": "1e9"},
+        ),
+        (
+            "/settings/llm",
+            SettingsTab.LLM,
             {"base_url": "https://a.example.com", "model": "m", "daily_budget_usd": "1", "api_key": "a b"},
         ),
-        ("/settings/smtp", {"smtp_host": "smtp.example.com\r\nX", "smtp_port": "465", "smtp_security": "ssl"}),
-        ("/settings/smtp", {"smtp_host": "smtp.example.com", "smtp_port": "70000", "smtp_security": "ssl"}),
-        ("/settings/smtp", {"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "tls13"}),
-        ("/settings/bark", {"bark_server": "ftp://bark.example.com"}),
+        (
+            "/settings/smtp",
+            SettingsTab.MAIL,
+            {"smtp_host": "smtp.example.com\r\nX", "smtp_port": "465", "smtp_security": "ssl"},
+        ),
+        (
+            "/settings/smtp",
+            SettingsTab.MAIL,
+            {"smtp_host": "smtp.example.com", "smtp_port": "70000", "smtp_security": "ssl"},
+        ),
+        (
+            "/settings/smtp",
+            SettingsTab.MAIL,
+            {"smtp_host": "smtp.example.com", "smtp_port": "465", "smtp_security": "tls13"},
+        ),
+        ("/settings/bark", SettingsTab.BARK, {"bark_server": "ftp://bark.example.com"}),
     ],
 )
-async def test_settings_validation(web, path: str, fields: dict[str, str]) -> None:
+async def test_settings_validation(web, path: str, tab: SettingsTab, fields: dict[str, str]) -> None:
     client, context, _, _ = web
     token = await _csrf(client, "/settings")
     response = await client.post(path, data={"csrf_token": token, **fields})
-    assert response.headers["location"] == "/settings?notice=invalid"
+    assert response.headers["location"] == f"/settings?tab={tab.value}&notice=invalid"
     assert (await context.app_settings.get_llm_config()).base_url == "https://api.deepseek.com"
 
 
 async def test_settings_require_csrf_and_login(web) -> None:
     client, _, _, _ = web
-    for path in ("/settings/llm", "/settings/smtp", "/settings/bark", "/settings/llm/test", "/settings/bark/test"):
+    for path in (
+        "/settings/appearance",
+        "/settings/llm",
+        "/settings/smtp",
+        "/settings/bark",
+        "/settings/llm/test",
+        "/settings/bark/test",
+    ):
         assert (await client.post(path, data={"csrf_token": "x"})).status_code in (403, 422), path
     client.cookies.clear()
     assert (await client.get("/settings")).headers["location"] == "/login"
@@ -225,18 +260,19 @@ async def test_llm_and_bark_test_buttons(web) -> None:
     client, context, bark, completer = web
     token = await _csrf(client, "/settings")
     llm = await client.post("/settings/llm/test", data={"csrf_token": token})
-    assert llm.headers["location"] == "/settings?notice=llm_test_ok" and len(completer.calls) == 1
+    assert llm.headers["location"] == "/settings?tab=llm&notice=llm_test_ok" and len(completer.calls) == 1
     again = await client.post("/settings/llm/test", data={"csrf_token": token})
-    assert again.headers["location"] == "/settings?notice=cooldown" and len(completer.calls) == 1
+    assert again.headers["location"] == "/settings?tab=llm&notice=cooldown" and len(completer.calls) == 1
 
     sent = await client.post("/settings/bark/test", data={"csrf_token": token})
-    assert sent.headers["location"] == "/settings?notice=bark_test_sent" and len(bark.messages) == 1
-    assert re.search(r"来自 \.env", (await client.get("/settings")).text)
+    assert sent.headers["location"] == "/settings?tab=bark&notice=bark_test_sent" and len(bark.messages) == 1
+    assert re.search(r"来自 \.env", (await client.get("/settings?tab=bark")).text)
     # 清除后连 .env 里的 key 也不再使用，Bark 停用
     await client.post(
-        "/settings/bark", data={"csrf_token": token, "bark_server": "https://api.day.app", "clear_bark_key": "on"}
+        "/settings/bark",
+        data={"csrf_token": token, "bark_server": "https://api.day.app", "clear_bark_key": "on"},
     )
     assert (await context.app_settings.overview()).bark_key_source == SecretSource.UNSET
     dashboard_routes.test_bark_limiter = CooldownLimiter(0)
     skipped = await client.post("/settings/bark/test", data={"csrf_token": token})
-    assert skipped.headers["location"] == "/settings?notice=bark_test_skipped" and len(bark.messages) == 1
+    assert skipped.headers["location"] == "/settings?tab=bark&notice=bark_test_skipped" and len(bark.messages) == 1
