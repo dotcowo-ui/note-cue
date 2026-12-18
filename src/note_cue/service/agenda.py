@@ -195,7 +195,10 @@ def relative_time(anchor_at: int | None, now: int, tz: ZoneInfo, *, is_deadline:
         return _past_text(anchor_at, now, tz, is_deadline=is_deadline), TimeTone.DANGER
     bucket = bucket_of(anchor_at, now, tz)
     if bucket == AgendaBucket.TODAY:
-        return countdown_text(anchor_at, now) + COUNTDOWN_SUFFIX, TimeTone.ACCENT
+        countdown = countdown_text(anchor_at, now)
+        # 不到一分钟时倒计时就是「现在」，不能再接「后」
+        suffix = "" if countdown == COUNTDOWN_NOW_TEXT else COUNTDOWN_SUFFIX
+        return countdown + suffix, TimeTone.ACCENT
     if bucket == AgendaBucket.TOMORROW:
         return TOMORROW_TEXT, TimeTone.ACCENT
     days = (to_local(anchor_at, tz).date() - to_local(now, tz).date()).days
