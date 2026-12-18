@@ -2,12 +2,24 @@
    页面不允许内联样式：块的位置全部是 calendar.css 里预定义的 class（slot-start-N / slot-span-N / lane-C-L），
    由 calendar_view_service 算好。点击块用 <details> 展开卡片，不需要 JS。 #}
 {% extends "base.html" %}
-{% from "_macros.html" import category_pill, time_chip, reschedule_pill, reschedule_compare, feedback_button, empty_state with context %}
+{% from "_macros.html" import category_pill, time_chip, reschedule_pill, reschedule_compare, csrf_field, empty_state with context %}
 {% from "_icons.html" import icon, badge %}
 {% block title %}日历 · note-cue{% endblock %}
 {% block styles %}<link rel="stylesheet" href="/static/css/calendar.css">{% endblock %}
 {% block scripts %}<script src="/static/js/calendar.js" defer></script>{% endblock %}
 {% block content_class %} content-fill{% endblock %}
+
+{# 日历页自己的反馈按钮：同 _macros.feedback_button，另带 return_view / return_date，提交后回到当前视图的同一周。 #}
+{% macro calendar_feedback(item_id, verdict, text, variant='') -%}
+<form method="post" action="/items/{{ item_id }}/feedback" class="inline-form">
+  {{ csrf_field() }}
+  <input type="hidden" name="verdict" value="{{ verdict }}">
+  <input type="hidden" name="return_to" value="calendar">
+  <input type="hidden" name="return_view" value="{{ calendar.view }}">
+  <input type="hidden" name="return_date" value="{{ calendar.days[0].isoformat() }}">
+  <button type="submit" class="pk-btn" {% if variant %}data-variant="{{ variant }}"{% endif %} data-size="sm">{{ text }}</button>
+</form>
+{%- endmacro %}
 
 {# 点开一个块后弹出的卡片。 #}
 {% macro event_card(view) -%}
@@ -26,8 +38,8 @@
   <p class="event-card-line">{{ icon('users') }}<span>来源：{{ view.group_label }}</span></p>
   {% if item.summary %}<p class="event-card-summary">{{ item.summary }}</p>{% endif %}
   <div class="event-card-actions">
-    {% if item.status != 'confirmed' %}{{ feedback_button(item.id, 'relevant', 'calendar', '确认') }}{% endif %}
-    {% if item.status != 'ignored' %}{{ feedback_button(item.id, 'irrelevant', 'calendar', '忽略', 'outline') }}{% endif %}
+    {% if item.status != 'confirmed' %}{{ calendar_feedback(item.id, 'relevant', '确认') }}{% endif %}
+    {% if item.status != 'ignored' %}{{ calendar_feedback(item.id, 'irrelevant', '忽略', 'outline') }}{% endif %}
     <a class="pk-btn" data-variant="outline" data-size="sm" href="/items/{{ item.id }}">详情</a>
   </div>
 </div>
@@ -141,8 +153,8 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
               <span class="agenda-meta">{{ category_pill(item.category) }}{% if item.location %}<span class="muted">{{ item.location }}</span>{% endif %}<span class="muted">{{ entry.view.group_label }}</span>{{ reschedule_pill(item) }}{% if item.status != 'pending' %}{{ badge(item.status) }}{% endif %}</span>
             </span>
             <span class="agenda-actions">
-              {% if item.status != 'confirmed' %}{{ feedback_button(item.id, 'relevant', 'calendar', '确认', 'ghost') }}{% endif %}
-              {% if item.status != 'ignored' %}{{ feedback_button(item.id, 'irrelevant', 'calendar', '忽略', 'ghost') }}{% endif %}
+              {% if item.status != 'confirmed' %}{{ calendar_feedback(item.id, 'relevant', '确认', 'ghost') }}{% endif %}
+              {% if item.status != 'ignored' %}{{ calendar_feedback(item.id, 'irrelevant', '忽略', 'ghost') }}{% endif %}
             </span>
           </li>
           {% endfor %}
@@ -165,8 +177,8 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
         <a class="pending-title" href="/items/{{ item.id }}">{{ item.title }}</a>
         <p class="pending-meta">{{ icon('calendar') }}<span class="numeric">{{ view.time_text }}</span>{% if item.location %}<span>· {{ item.location }}</span>{% endif %}{% if view.tone == 'danger' %}<span class="pending-overdue" data-tone="danger">· {{ view.relative_text }}</span>{% endif %}</p>
         <div class="pending-actions">
-          {{ feedback_button(item.id, 'relevant', 'calendar', '确认') }}
-          {{ feedback_button(item.id, 'irrelevant', 'calendar', '忽略', 'outline') }}
+          {{ calendar_feedback(item.id, 'relevant', '确认') }}
+          {{ calendar_feedback(item.id, 'irrelevant', '忽略', 'outline') }}
         </div>
       </li>
       {% else %}

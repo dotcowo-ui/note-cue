@@ -306,3 +306,34 @@ async def test_ignored_toggle_shows_struck_items(web) -> None:
     await context.app_settings.update_ui_preferences(UiPreferences(is_calendar_showing_ignored=True))
     html = (await client.get("/calendar?date=2026-12-16")).text
     assert "被忽略的讲座" in html and "data-ignored" in html
+
+
+FORM_PATTERN = re.compile(r'<form method="post" action="/items/(\d+)/feedback".*?</form>', re.S)
+HIDDEN_PATTERN = re.compile(r'<input type="hidden" name="([a-z_]+)" value="([^"]*)">')
+
+
+@pytest.mark.parametrize(
+    ("view", "anchor", "expected_date"),
+    [("week", "2026-12-23", "2026-12-21"), ("agenda", "2026-12-16", "2026-12-14")],
+)
+async def test_feedback_returns_to_same_view_and_week(web, view: str, anchor: str, expected_date: str) -> None:
+    client, context = web
+    async with context.session_factory() as session:
+        session.add(_item("下周的讲座", start_at=_at(22, 15)))
+        await session.commit()
+    html = (await client.get(f"/calendar?view={view}&date={anchor}")).text
+    forms = FORM_PATTERN.findall(html)
+    assert forms
+    blocks = [match.group(0) for match in FORM_PATTERN.finditer(html)]
+    for block in blocks:
+        fields = dict(HIDDEN_PATTERN.findall(block))
+        assert (fields["return_to"], fields["return_view"], fields["return_date"]) == ("calendar", view, expected_date)
+    # 待确认面板和展开卡片里的表单都带同样的字段；随便挑一个「忽略」提交，应回到同一视图同一周
+    target = next(match for match in FORM_PATTERN.finditer(html) if 'value="irrelevant"' in match.group(0))
+    response = await client.post(
+        f"/items/{target.group(1)}/feedback", data=dict(HIDDEN_PATTERN.findall(target.group(0)))
+    )
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location.startswith("/calendar?")
+    assert f"view={view}" in location and f"date={expected_date}" in location
