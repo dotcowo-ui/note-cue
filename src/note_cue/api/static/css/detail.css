@@ -134,3 +134,16 @@
   .detail-when-place { padding-left: 0; border-left: 0; }
   .detail-fields > div { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
 }
+
+/* ---------------- 所在周：事务所在日实心主色，原定日虚线框 ---------------- */
+.detail-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); max-width: 30rem; }
+.detail-week-day {
+  display: grid; justify-items: center; gap: var(--space-1); padding: var(--space-1-5) 0;
+  border: 1px solid transparent; border-radius: var(--radius-md); color: var(--muted-foreground);
+}
+.detail-week-name { font-size: var(--text-xs); }
+.detail-week-date { color: var(--foreground); font-size: var(--text-sm); font-weight: var(--font-weight-medium); }
+.detail-week-day[data-today] .detail-week-date { color: var(--primary); font-weight: var(--font-weight-bold); }
+.detail-week-day[data-state="previous"] { border-style: dashed; border-color: var(--muted-foreground); }
+.detail-week-day[data-state="anchor"] { background: var(--primary); color: var(--primary-foreground); }
+.detail-week-day[data-state="anchor"] .detail-week-date { color: var(--primary-foreground); }

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}QQ 接入 · note-cue{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css">{% endblock %}
 {% set NOTICES = {
   'token_submitted': ('success', 'Auth Token 已提交', 'LLBot 正在校验，通过后这里会出现登录二维码。'),
   'password_saved': ('success', '口令已保存', '已改用新的 LLBot 管理口令。'),
@@ -15,6 +16,12 @@
 <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
 {%- endmacro %}
 {% block content %}
+<header class="page-header">
+  <div class="page-heading">
+    <h1 class="settings-title">QQ 接入</h1>
+    <p class="page-subtitle">note-cue 通过 LuckyLilliaBot 只读接收你所在群的消息。QQ 号和 Auth Token 都不写进配置文件，可以随时退出换号。</p>
+  </div>
+</header>
 {% if notice %}
 <div class="pk-alert" data-variant="{{ NOTICES[notice][0] }}" role="status">
   {{ icon('alert') }}
@@ -23,10 +30,9 @@
 </div>
 {% endif %}
 <div class="qq-layout"{% if view.stage in POLLING_STAGES %} data-qq-poll data-stage="{{ view.stage }}" data-poll-seconds="{{ poll_seconds }}" data-qrcode-expire="{{ view.qrcode_expire_seconds }}"{% endif %}>
-  <section class="pk-card">
+  <section class="pk-card qq-card">
     <div class="pk-card-header">
       <div class="pk-card-title">登录状态</div>
-      <div class="pk-card-description">note-cue 通过 LuckyLilliaBot 只读接收你所在群的消息。QQ 号和 Auth Token 都不写进配置文件，可以随时退出换号。</div>
       <div class="pk-card-action">
         {% if view.stage == 'online' %}<span class="pk-badge" data-variant="success">已登录</span>
         {% elif view.stage == 'unreachable' %}<span class="pk-badge" data-variant="destructive">连不上 LLBot</span>
@@ -37,7 +43,7 @@
     </div>
     <div class="pk-card-content form-grid">
       {% if view.stage == 'online' %}
-        <dl class="fields">
+        <dl class="qq-fields">
           <dt>账号</dt><dd class="mono">{{ view.uin | mask_id if view.uin else '—' }}</dd>
           <dt>昵称</dt><dd>{{ view.nick or '—' }}</dd>
           <dt>消息接收</dt><dd>{{ '已连接' if onebot_connected else '等待 note-cue 连上 LLBot' }}</dd>
@@ -89,7 +95,7 @@
   </section>
 
   {% if view.stage == 'need_scan' %}
-  <section class="pk-card">
+  <section class="pk-card qq-card">
     <div class="pk-card-header">
       <div class="pk-card-title">扫码登录</div>
       <div class="pk-card-description">{% if view.qrcode %}二维码约 {{ view.qrcode_expire_seconds }} 秒后过期，过期后自动换新。{% else %}二维码暂时取不到，可以点下面的按钮重试。{% endif %}</div>
@@ -102,7 +108,7 @@
     </div>
   </section>
   {% if view.quick_accounts %}
-  <section class="pk-card">
+  <section class="pk-card qq-card">
     <div class="pk-card-header">
       <div class="pk-card-title">登录过的账号</div>
       <div class="pk-card-description">免扫码直接登录。</div>
