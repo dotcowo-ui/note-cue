@@ -2,17 +2,25 @@
 
 自定义模板由看板用户编辑，按不可信输入处理：用 Jinja 沙箱环境渲染并开启自动转义，
 模板只能拿到这里构造的纯字典 / 字符串，访问不到任何应用对象。
+渲染还有资源上限：输出长度、单次运算能产生的字符串长度、渲染时长；在专用线程池里执行，不阻塞事件循环。
 """
 
+import asyncio
+import functools
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from functools import lru_cache
 from importlib import resources
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from jinja2 import Template, TemplateError
-from jinja2.sandbox import ImmutableSandboxedEnvironment
+from jinja2.runtime import Context
+from jinja2.sandbox import ImmutableSandboxedEnvironment, safe_range
 
 from note_cue.clock import now_millis, to_local
 from note_cue.consts.item_consts import ItemCategory, ItemStatus, Urgency
@@ -41,11 +49,119 @@ KIND_COLORS = {
 SAMPLE_START_OFFSET_MILLIS = 2 * 24 * 3600 * 1000
 SAMPLE_GROUP = "软件工程 3 班"
 
-_environment = ImmutableSandboxedEnvironment(autoescape=True)
+MAX_RENDERED_LENGTH = 2_000_000
+"""渲染结果的字符数上限。默认模板下几十条事务的汇总邮件也只有几百 KB。"""
+MAX_TEMPLATE_NUMBER = MAX_RENDERED_LENGTH
+"""模板里作为重复次数、宽度传入的整数上限，超过就不可能产出合法长度的结果。"""
+RENDER_TIMEOUT_SECONDS = 2.0
+"""单次渲染的时长上限。"""
+RENDER_TIMEOUT_GRACE_SECONDS = 1.0
+"""线程内的超时检查是协作式的，等待线程结果时多给这么久再放弃。"""
+RENDER_WORKERS = 2
+REPEAT_OPERATORS = frozenset({"*", "**", "%"})
+FORBIDDEN_STRING_METHODS = frozenset({"format", "format_map"})
+"""``str.format`` 的格式说明里能写任意宽度，模板里格式化请用 ``|format``。"""
+PRINTF_WIDTH_PATTERN = re.compile(r"%[-#0 +]*(\d{1,32})(?:\.(\d{1,32}))?")
+"""printf 风格格式串里的宽度与精度。字符类有界，不会回溯爆炸。"""
+
+_deadline: ContextVar[float | None] = ContextVar("mail_template_deadline", default=None)
+_render_executor = ThreadPoolExecutor(max_workers=RENDER_WORKERS, thread_name_prefix="mail-template")
 
 
 class MailTemplateError(Exception):
     """自定义模板无法编译或渲染。"""
+
+
+class TemplateBudgetError(MailTemplateError):
+    """模板渲染超出输出长度或时长上限。"""
+
+
+def _check_deadline() -> None:
+    deadline = _deadline.get()
+    if deadline is not None and time.monotonic() > deadline:
+        raise TemplateBudgetError("渲染超时")
+
+
+def _check_number(value: object) -> None:
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > MAX_TEMPLATE_NUMBER:
+        raise TemplateBudgetError("数值过大")
+
+
+def _check_printf(value: object) -> None:
+    if not isinstance(value, str):
+        return
+    for match in PRINTF_WIDTH_PATTERN.finditer(value):
+        for group in match.groups():
+            if group is not None:
+                _check_number(int(group))
+
+
+def _bounded_range(*args: int) -> Iterator[int]:
+    """沙箱的 ``range``（元素个数有上限）再加上逐个检查渲染时长，嵌套循环也停得下来。"""
+    for value in safe_range(*args):
+        _check_deadline()
+        yield value
+
+
+def _bounded_filter(function: Callable[..., Any]) -> Callable[..., Any]:
+    """包装过滤器：整数参数（宽度、次数）有上限，格式串里的宽度也有上限。"""
+
+    @functools.wraps(function)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        _check_deadline()
+        for value in (*args, *kwargs.values()):
+            _check_number(value)
+            _check_printf(value)
+        return function(*args, **kwargs)
+
+    return wrapper
+
+
+class BoundedSandboxedEnvironment(ImmutableSandboxedEnvironment):
+    """在不可变沙箱之上限制资源：重复运算、方法调用的整数参数、``str.format``。"""
+
+    intercepted_binops = REPEAT_OPERATORS
+
+    def call_binop(self, context: Context, operator: str, left: Any, right: Any) -> Any:
+        """``*`` ``**`` ``%`` 先检查操作数，避免一个表达式就分配几百 MB。
+
+        Raises:
+            TemplateBudgetError: 操作数过大。
+        """
+        _check_deadline()
+        _check_number(left)
+        _check_number(right)
+        if operator == "*" and isinstance(left, int | float) and isinstance(right, int | float):
+            return super().call_binop(context, operator, left, right)
+        if operator == "*":
+            size = len(left) * right if isinstance(right, int) else len(right) * left
+            if size > MAX_RENDERED_LENGTH:
+                raise TemplateBudgetError("重复后的内容过长")
+        if operator == "%":
+            _check_printf(left)
+        return super().call_binop(context, operator, left, right)
+
+    def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:
+        """在沙箱规则之外禁止 ``str.format`` / ``str.format_map``。"""
+        if isinstance(obj, str) and attr in FORBIDDEN_STRING_METHODS:
+            return False
+        return super().is_safe_attribute(obj, attr, value)
+
+    def call(self, __context: Context, __obj: Any, *args: Any, **kwargs: Any) -> Any:
+        """方法调用（如 ``ljust`` ``center`` ``zfill``）的整数参数有上限。
+
+        Raises:
+            TemplateBudgetError: 参数过大或渲染超时。
+        """
+        _check_deadline()
+        for value in (*args, *kwargs.values()):
+            _check_number(value)
+        return super().call(__context, __obj, *args, **kwargs)
+
+
+_environment = BoundedSandboxedEnvironment(autoescape=True)
+_environment.globals["range"] = _bounded_range
+_environment.filters = {name: _bounded_filter(function) for name, function in _environment.filters.items()}
 
 
 @lru_cache(maxsize=1)
@@ -59,14 +175,29 @@ def _compile(source: str) -> Template:
     return _environment.from_string(source)
 
 
+def _render_bounded(source: str, context: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    length = 0
+    for chunk in _compile(source).generate(**context):
+        length += len(chunk)
+        if length > MAX_RENDERED_LENGTH:
+            raise TemplateBudgetError("渲染结果过长")
+        _check_deadline()
+        parts.append(chunk)
+    return "".join(parts)
+
+
 def render_template(source: str, context: Mapping[str, Any]) -> str:
-    """在沙箱中渲染模板。
+    """在沙箱中同步渲染模板，输出长度与时长有上限。在事件循环里请用 ``render_template_async``。
 
     Raises:
-        MailTemplateError: 语法错误、访问了不允许的属性或渲染时出错。
+        MailTemplateError: 语法错误、访问了不允许的属性、渲染时出错、超出长度或时长上限。
     """
+    token = _deadline.set(time.monotonic() + RENDER_TIMEOUT_SECONDS)
     try:
-        return _compile(source).render(**context)
+        return _render_bounded(source, context)
+    except MailTemplateError:
+        raise
     except TemplateError as exc:
         line = getattr(exc, "lineno", None)
         where = f"第 {line} 行：" if line else ""
@@ -75,6 +206,32 @@ def render_template(source: str, context: Mapping[str, Any]) -> str:
         # 用户写的模板在渲染时可以抛出任意异常（除零、类型错误、递归过深……），
         # 统一转成模板错误，调用方才能退回默认模板而不是把整次推送弄丢
         raise MailTemplateError(f"{type(exc).__name__}: {exc}") from exc
+    finally:
+        _deadline.reset(token)
+
+
+async def render_template_async(source: str, context: Mapping[str, Any]) -> str:
+    """在专用线程池里渲染模板，不阻塞事件循环；超时按模板出错处理。
+
+    Raises:
+        MailTemplateError: 同 ``render_template``，另含等待超时。
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(_render_executor, render_template, source, context)
+    try:
+        return await asyncio.wait_for(future, RENDER_TIMEOUT_SECONDS + RENDER_TIMEOUT_GRACE_SECONDS)
+    except TimeoutError as exc:
+        raise TemplateBudgetError("渲染超时") from exc
+
+
+async def normalize_template_async(source: str, tz: ZoneInfo) -> str:
+    """``normalize_template`` 的异步版本：试渲染放到线程池里执行。
+
+    Raises:
+        MailTemplateError: 模板无法渲染。
+    """
+    await render_template_async(source, sample_context(tz))
+    return "" if source.strip() == default_template().strip() else source
 
 
 def normalize_template(source: str, tz: ZoneInfo) -> str:
@@ -216,11 +373,15 @@ class MailTemplateService:
         self._custom_template = custom_template
 
     async def render(self, context: Mapping[str, Any]) -> str:
-        """渲染邮件 HTML。"""
+        """渲染邮件 HTML；自定义模板出错、超长或超时都退回默认模板。
+
+        Raises:
+            MailTemplateError: 默认模板也渲染失败（不应发生）。
+        """
         source = await self._custom_template() if self._custom_template else ""
         if source.strip():
             try:
-                return render_template(source, context)
+                return await render_template_async(source, context)
             except MailTemplateError as exc:
                 logger.warning("custom mail template failed, fallback to default: %s", exc)
-        return render_template(default_template(), context)
+        return await render_template_async(default_template(), context)

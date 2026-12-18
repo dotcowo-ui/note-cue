@@ -1,5 +1,5 @@
 {# 设置页。变量：tab (SettingsTab)、tabs、ui (UiPreferences)、layouts、homes、overview、mail_logs、
-   mail_template、is_custom_template、template_error、smtp_securities、notice、limits。 #}
+   mail_template、is_custom_template、template_error、secret_error、smtp_securities、notice、limits。 #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% block title %}设置 · note-cue{% endblock %}
@@ -53,6 +53,13 @@
 <nav class="settings-tabs" aria-label="设置分类">
   {% for value in tabs %}<a class="settings-tab" href="/settings?tab={{ value }}" {% if tab == value %}aria-current="page"{% endif %}>{{ TAB_LABELS[value] }}</a>{% endfor %}
 </nav>
+{% if secret_error %}
+<div class="pk-alert" data-variant="destructive" role="alert">
+  {{ icon('alert') }}
+  <div class="pk-alert-title">{{ secret_error }}</div>
+  <div class="pk-alert-description">服务地址换了，已保存的密钥不会发往新地址。请在密钥栏重新填写后再保存；这次没有保存任何改动。</div>
+</div>
+{% endif %}
 {% if notice %}
 <div class="pk-alert" data-variant="{{ NOTICES[notice][0] }}" role="status">
   {{ icon('alert') }}
