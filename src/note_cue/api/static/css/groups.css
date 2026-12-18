@@ -3,10 +3,10 @@
 
 .groups-page {
   display: grid; grid-template-columns: minmax(0, 1fr) var(--rail-width);
-  gap: var(--space-8); align-items: start; max-width: 76rem;
+  gap: calc(var(--space-section) * 2); align-items: start; max-width: 76rem;
 }
-.groups-main { display: grid; gap: var(--space-5); min-width: 0; }
-.groups-header { display: grid; gap: var(--space-2); }
+.groups-main { display: grid; gap: var(--space-section); min-width: 0; }
+.groups-header { display: grid; gap: var(--space-row); }
 .groups-title { font-size: var(--text-4xl); line-height: 1.15; font-weight: var(--font-weight-bold); letter-spacing: var(--tracking-tight); }
 .groups-header .page-subtitle { font-size: var(--text-base); }
 
@@ -17,10 +17,10 @@
 .tier-dot { display: inline-block; flex-shrink: 0; width: 0.625rem; height: 0.625rem; border-radius: var(--radius-full); background: var(--tier-color); }
 
 /* ---------------- 统计胶囊 ---------------- */
-.tier-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.tier-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-section); }
 .tier-stat {
   display: flex; align-items: center; gap: var(--space-3);
-  padding: var(--space-3) var(--space-5); border-radius: var(--radius-lg);
+  padding: var(--space-gap) var(--space-card); border-radius: var(--radius-lg);
   background: color-mix(in oklab, var(--tier-color) 11%, var(--background));
   font-size: var(--text-base);
 }
@@ -31,12 +31,12 @@
 .group-table { display: grid; grid-template-columns: minmax(10rem, 1.6fr) minmax(8rem, 1.1fr) 5rem auto; }
 .group-row {
   display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
-  gap: var(--space-4); align-items: center;
-  padding: var(--space-4) var(--space-3); border-bottom: 1px solid var(--border);
+  gap: var(--space-section); align-items: center;
+  min-height: var(--row-min-height); padding: calc(var(--space-row) * 1.5) var(--space-3); border-bottom: 1px solid var(--border);
   transition: opacity var(--duration-fast) var(--ease-power2-out);
 }
 .group-row-head {
-  padding-top: var(--space-2); padding-bottom: var(--space-3);
+  padding-top: var(--space-row); padding-bottom: var(--space-row);
   color: var(--muted-foreground); font-size: var(--text-sm); font-weight: var(--font-weight-semibold);
 }
 .group-row[data-tier="ignore"] { border-radius: var(--radius-lg); background: var(--muted); border-bottom-color: transparent; }
@@ -67,14 +67,14 @@
 .tier-option:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 /* ---------------- 右栏 ---------------- */
-.groups-side { display: grid; gap: var(--space-5); position: sticky; top: var(--content-padding); padding-top: var(--space-12); }
+.groups-side { display: grid; gap: var(--space-section); position: sticky; top: var(--content-padding); padding-top: var(--space-12); }
 .side-card {
-  display: grid; gap: var(--space-3); padding: var(--space-5);
+  display: grid; gap: var(--space-gap); padding: var(--space-card);
   border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card);
 }
 .side-card-title { font-size: var(--text-lg); font-weight: var(--font-weight-bold); }
 .tier-legend { display: grid; }
-.tier-legend > div { display: grid; gap: var(--space-1); padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+.tier-legend > div { display: grid; gap: var(--space-1); padding: calc(var(--space-row) * 1.5) 0; border-bottom: 1px solid var(--border); }
 .tier-legend > div:last-child { border-bottom: 0; padding-bottom: 0; }
 .tier-legend dt { display: flex; align-items: center; gap: var(--space-3); font-weight: var(--font-weight-bold); }
 .tier-legend dd { padding-left: calc(0.625rem + var(--space-3)); color: var(--muted-foreground); font-size: var(--text-sm); }

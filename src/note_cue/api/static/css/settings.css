@@ -7,7 +7,7 @@
 
 /* ---------------- 标签行：当前标签主色下划线 ---------------- */
 .settings-tabs {
-  display: flex; gap: var(--space-6); overflow-x: auto;
+  display: flex; gap: var(--space-card); overflow-x: auto;
   border-bottom: 1px solid var(--border); max-width: 64rem;
 }
 .settings-tab {
@@ -25,8 +25,8 @@
 /* ---------------- 分组与设置行 ---------------- */
 .settings-form { display: grid; }
 .settings-group {
-  display: grid; gap: var(--space-3); max-width: 64rem; min-width: 0;
-  margin: 0; padding: var(--space-5) 0 var(--space-6); border: 0; border-bottom: 1px solid var(--border);
+  display: grid; gap: var(--space-gap); max-width: 64rem; min-width: 0;
+  margin: 0; padding: var(--space-section) 0 var(--space-card); border: 0; border-bottom: 1px solid var(--border);
 }
 .settings-form > .settings-group:last-of-type { border-bottom: 0; padding-bottom: var(--space-2); }
 .settings-group-head { display: grid; gap: var(--space-1); }
@@ -38,28 +38,28 @@
 .settings-prose { color: var(--muted-foreground); font-size: var(--text-sm); line-height: 1.7; }
 
 .setting-row {
-  display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: var(--space-2) var(--space-6);
-  align-items: start; padding: var(--space-4) 0; border-bottom: 1px solid var(--border);
+  display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: var(--space-2) var(--space-card);
+  align-items: start; padding: calc(var(--space-row) * 1.5) 0; border-bottom: 1px solid var(--border);
 }
 .setting-row:last-child { border-bottom: 0; }
 .setting-label {
   display: grid; gap: var(--space-1); justify-items: start; padding-top: var(--space-1-5);
   font-weight: var(--font-weight-semibold);
 }
-.setting-control { display: grid; gap: var(--space-2); max-width: 34rem; min-width: 0; }
-.setting-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); max-width: none; }
+.setting-control { display: grid; gap: var(--space-gap); max-width: 34rem; min-width: 0; }
+.setting-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-section); max-width: none; }
 .setting-inline .pk-select { width: 17rem; }
 .setting-narrow { max-width: 12rem; }
 .setting-check { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted-foreground); font-size: var(--text-sm); }
 .setting-switch {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
-  min-height: 2.25rem; cursor: pointer;
+  min-height: var(--row-min-height); cursor: pointer;
 }
 .settings-actions {
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
-  padding-top: var(--space-2);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-gap);
+  padding-top: var(--space-row);
 }
-.settings-form > .settings-actions { padding-top: var(--space-5); border-top: 1px solid var(--border); max-width: 64rem; }
+.settings-form > .settings-actions { padding-top: var(--space-section); border-top: 1px solid var(--border); max-width: 64rem; }
 
 /* ---------------- 主题分段按钮 ---------------- */
 .segmented {
@@ -80,10 +80,10 @@
 .setting-control .accent-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--primary); }
 
 /* ---------------- 板式卡片 ---------------- */
-.layout-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: var(--space-5); padding-top: var(--space-2); }
+.layout-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: var(--space-section); padding-top: var(--space-row); }
 .layout-card {
-  position: relative; display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--space-5); align-items: center;
-  padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card);
+  position: relative; display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: var(--space-section); align-items: center;
+  padding: var(--space-section); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card);
   cursor: pointer; transition: border-color var(--duration-fast) var(--ease-power2-out), box-shadow var(--duration-fast) var(--ease-power2-out);
 }
 .layout-card:hover { border-color: color-mix(in oklab, var(--primary) 45%, var(--border)); }
@@ -149,7 +149,7 @@
 
 /* ---------------- 登录、错误、QQ 接入：与设置页同一套留白与字重 ---------------- */
 .auth-card {
-  display: grid; gap: var(--space-5); padding: var(--space-8);
+  display: grid; gap: var(--space-section); padding: var(--space-card);
   border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card); box-shadow: var(--shadow-sm);
 }
 .auth-brand { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-lg); font-weight: var(--font-weight-bold); }
@@ -157,7 +157,7 @@
 .auth-title { font-size: var(--text-2xl); font-weight: var(--font-weight-bold); letter-spacing: var(--tracking-tight); }
 .auth-submit { width: 100%; }
 
-.error-panel { display: grid; justify-items: start; gap: var(--space-3); max-width: 32rem; padding: var(--space-8) 0; }
+.error-panel { display: grid; justify-items: start; gap: var(--space-gap); max-width: 32rem; padding: var(--space-card) 0; }
 .shell-bare .error-panel { justify-items: center; text-align: center; }
 .error-icon {
   display: grid; place-content: center; width: 3rem; height: 3rem; border-radius: var(--radius-full);
@@ -169,5 +169,11 @@
 .qq-card { border-radius: var(--radius-xl); box-shadow: none; }
 .qq-fields { display: grid; border-top: 1px solid var(--border); }
 .qq-fields { grid-template-columns: 7rem minmax(0, 1fr); }
-.qq-fields dt, .qq-fields dd { padding: var(--space-3) var(--space-1); border-bottom: 1px solid var(--border); }
+.qq-fields dt, .qq-fields dd { padding: calc(var(--space-row) * 1.5) var(--space-1); border-bottom: 1px solid var(--border); }
 .qq-fields dt { font-weight: var(--font-weight-semibold); }
+
+/* 排列密度：JS 运行前就按 <html data-density> 高亮当前档（缺省为适中） */
+:root:not([data-density]) [data-density-choice="comfortable"],
+[data-density="compact"] .segmented-item[data-density-choice="compact"],
+[data-density="comfortable"] .segmented-item[data-density-choice="comfortable"],
+[data-density="spacious"] .segmented-item[data-density-choice="spacious"] { background: var(--primary); color: var(--primary-foreground); }

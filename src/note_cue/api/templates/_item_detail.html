@@ -41,7 +41,7 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if detail.week is defined %}
+  {% if detail.week %}
   <ol class="detail-week" aria-label="所在周">
     {% for day in detail.week %}
     <li class="detail-week-day"{% if day.is_anchor %} data-state="anchor"{% elif day.is_previous %} data-state="previous"{% endif %}{% if day.is_today %} data-today{% endif %}>
