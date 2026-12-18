@@ -56,11 +56,16 @@
 /* 一行：勾选框 | 标题与说明 | 胶囊与操作 */
 .agenda-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-3);
-  margin: 0 calc(var(--space-2) * -1); padding: var(--space-3) var(--space-2);
-  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent); border-radius: var(--radius-lg);
-  transition: background var(--duration-fast) ease;
+  position: relative; margin: 0 calc(var(--space-2) * -1); padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-lg); transition: background var(--duration-fast) ease;
 }
-.agenda-row:last-child { border-bottom-color: transparent; }
+/* 行间细线用伪元素画：行本身有圆角（悬停底色），直接用 border 两端会弯 */
+.agenda-row + .agenda-row::before {
+  content: ""; position: absolute; top: 0; right: var(--space-2); left: var(--space-2);
+  height: 1px; background: color-mix(in oklab, var(--border) 70%, transparent);
+}
+.agenda-row:hover::before, .agenda-row:hover + .agenda-row::before,
+.agenda-row:focus-within::before, .agenda-row:focus-within + .agenda-row::before { opacity: 0; }
 .agenda-row:hover, .agenda-row:focus-within { background: var(--primary-softer); }
 .agenda-row-plain { grid-template-columns: minmax(0, 1fr) auto; }
 
@@ -88,24 +93,28 @@ button.check:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px co
 .row-meta { display: flex; flex-wrap: wrap; color: var(--muted-foreground); font-size: var(--text-sm); }
 .row-meta span + span::before { content: "·"; padding: 0 var(--space-1-5); }
 
-.row-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+.row-side { display: flex; align-items: center; justify-content: flex-end; }
 .row-tags { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 
-/* 行尾「确认 | 忽略」：悬停或键盘聚焦时出现；触屏一直显示。透明时也占位、可点，避免布局跳动 */
-.row-actions { display: flex; align-items: center; opacity: 0; transition: opacity var(--duration-fast) ease; }
-.agenda-row:hover .row-actions, .agenda-row:focus-within .row-actions { opacity: 1; }
+/* 行尾「确认 | 忽略」：悬停或键盘聚焦时展开；触屏一直显示。
+   收起时只把宽度压成 0（不用 display/visibility），按钮仍在 Tab 顺序里，聚焦即展开 */
+.row-actions {
+  display: flex; align-items: center; max-width: 0; overflow: hidden; opacity: 0;
+  transition: max-width var(--duration-base) ease, opacity var(--duration-fast) ease, margin var(--duration-base) ease;
+}
+.agenda-row:hover .row-actions, .agenda-row:focus-within .row-actions { max-width: 10rem; margin-left: var(--space-3); opacity: 1; }
 .row-action-form { display: flex; }
 .row-action-form + .row-action-form::before { content: ""; align-self: center; width: 1px; height: 0.875rem; background: var(--border); }
 .row-action {
   padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--muted-foreground); font: inherit; font-size: var(--text-sm);
+  background: transparent; color: var(--muted-foreground); font: inherit; font-size: var(--text-sm); white-space: nowrap;
   cursor: pointer; outline: none;
 }
 .row-action[data-verdict="relevant"] { color: var(--primary); font-weight: var(--font-weight-medium); }
 .row-action:hover { background: var(--accent); color: var(--foreground); }
 .row-action:focus-visible { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
 @media (hover: none) {
-  .row-actions { opacity: 1; }
+  .row-actions { max-width: none; margin-left: var(--space-3); opacity: 1; }
 }
 
 /* ---------------- 右栏 ---------------- */
@@ -176,7 +185,8 @@ button.check:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px co
   .agenda-row-plain { grid-template-columns: minmax(0, 1fr); }
   .row-check { padding-top: 2px; }
   .row-title { white-space: normal; }
-  .row-side { grid-column: -2 / -1; flex-wrap: wrap; justify-content: space-between; }
+  .row-side { grid-column: -2 / -1; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); }
+  .row-actions { margin-left: 0; }
   .row-tags { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
