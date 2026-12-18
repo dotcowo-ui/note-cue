@@ -42,6 +42,7 @@ from note_cue.consts.agenda_consts import (
     WEEKDAY_TEXTS,
     YEAR_OMIT_DAYS,
 )
+from note_cue.consts.item_consts import ItemStatus
 from note_cue.consts.time_consts import MILLIS_PER_MINUTE
 from note_cue.consts.web_consts import DAYS_PER_WEEK, AgendaBucket, TimeTone
 from note_cue.model.orm import NoticeItem
@@ -67,6 +68,8 @@ class ItemView:
     """来源群的显示名：自己写的备注优先，其次群名，都没有则是群号尾号。"""
     is_overdue: bool
     """已自动过期且从未处理过，在看板上显示为已逾期。"""
+    is_confirmed_expired: bool = False
+    """已过期、且人工确认过相关（确认已过期事务时状态保持已过期，只记相关反馈）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,13 +237,20 @@ def group_label(group_id: int, labels: Mapping[int, str]) -> str:
 
 
 def build_view(
-    item: NoticeItem, now: int, tz: ZoneInfo, labels: Mapping[int, str], *, is_overdue: bool = False
+    item: NoticeItem,
+    now: int,
+    tz: ZoneInfo,
+    labels: Mapping[int, str],
+    *,
+    is_overdue: bool = False,
+    has_feedback: bool = False,
 ) -> ItemView:
     """把事务转成展示数据。
 
     Args:
         labels: 群号 → 显示名。
         is_overdue: 该事务已自动过期且从未处理过；强制归入「已逾期」分组。
+        has_feedback: 该事务有过人工反馈；已过期且相关时据此标出「已确认相关」。
     """
     anchor_at, is_deadline = anchor_time(item, now)
     if anchor_at is None:
@@ -258,6 +268,7 @@ def build_view(
         tone=TimeTone.DANGER if is_overdue else tone,
         group_label=group_label(item.group_id, labels),
         is_overdue=is_overdue,
+        is_confirmed_expired=has_feedback and item.is_relevant and item.status == ItemStatus.EXPIRED,
     )
 
 

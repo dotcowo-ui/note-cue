@@ -2,7 +2,8 @@
    变量：detail (ItemDetail)、return_to（ReturnTo 的值，决定反馈后回到哪里；详情页传 'detail'）、
    detail_wide（可选，真值时排成「主列 + 右栏」两列，详情页用；缺省单列，分诊右栏用）。
    单列时 .detail-feedback 是 <article> 的直接子元素，分诊板式把它做成贴底操作条；
-   里面带 data-hotkey 的三个元素（确认 ⏎、忽略 E、纠正字段 C）供键盘脚本使用。 #}
+   里面带 data-hotkey 的三个元素（确认 ⏎、忽略 E、纠正字段 C）供键盘脚本使用；
+   已确认的事务没有「确认」按钮、已忽略的没有「忽略」按钮，对应热键随之不存在。 #}
 {% from "_icons.html" import icon, badge %}
 {% from "_macros.html" import csrf_field, category_pill, time_chip, reschedule_pill, reschedule_compare, feedback_button with context %}
 {% set item = detail.item %}
@@ -18,6 +19,7 @@
     {{ category_pill(item.category) }}
     {{ badge(item.urgency) }}
     {{ badge(item.status) }}
+    {% if detail.view.is_confirmed_expired %}<span class="pk-badge" data-variant="outline">已确认相关</span>{% endif %}
     {% if item.is_direct %}<span class="pk-badge" data-variant="outline">直通</span>{% endif %}
     <span class="detail-confidence numeric">置信度 {{ '%.2f' % item.confidence }}</span>
   </div>
@@ -98,8 +100,9 @@
     <p class="form-hint">你的判断会作为样例，帮助以后更准确地筛选。</p>
   </div>
   <div class="form-actions detail-actions">
-    {{ feedback_button(item.id, 'relevant', return_to, '相关，确认', '', 'default', '⏎') }}
-    {{ feedback_button(item.id, 'irrelevant', return_to, '无关，忽略', 'outline', 'default', 'E') }}
+    {# 已确认的不再显示「确认」、已忽略的不再显示「忽略」；没有对应按钮时热键也不存在，分诊板式回车不会提交 #}
+    {% if not detail.is_confirmed %}{{ feedback_button(item.id, 'relevant', return_to, '相关，确认', '', 'default', '⏎') }}{% endif %}
+    {% if not detail.is_ignored %}{{ feedback_button(item.id, 'irrelevant', return_to, '无关，忽略', 'outline', 'default', 'E') }}{% endif %}
   </div>
   <details class="detail-correct" data-hotkey="C">
     <summary><span>纠正字段</span>{{ icon('chevron-right', 'detail-correct-chevron') }}</summary>

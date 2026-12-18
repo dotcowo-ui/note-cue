@@ -13,13 +13,14 @@ from note_cue.app_context import build_context
 from note_cue.clock import now_millis, to_local
 from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus, UpsertChange, Urgency
 from note_cue.consts.time_consts import MILLIS_PER_DAY, MILLIS_PER_HOUR
-from note_cue.consts.web_consts import ItemSortField
+from note_cue.consts.web_consts import HomePage, ItemSortField, UiLayout
 from note_cue.dao import feedback_dao, item_dao
 from note_cue.dao.item_dao import ItemQuery
 from note_cue.model.orm import Base, Feedback, NoticeItem
 from note_cue.service.agenda import build_view, detail_week, format_moment
 from note_cue.service.errors import ItemNotFoundError
 from note_cue.service.item_service import ItemService
+from note_cue.service.settings_service import UiPreferences
 from tests.test_item_service import TZ, _candidate, _outcome, _seed_raw, _when
 from tests.test_web import _login, _settings
 
@@ -28,6 +29,7 @@ FINGERPRINT_BYTES = 8
 PAGE_SIZE = 20
 CONCURRENT_PAIRS = 10
 REPEAT_TIMES = 3
+CONFIRMED_EXPIRED_TEXT = "已确认相关"
 
 
 def _item(title: str, now: int, **fields) -> NoticeItem:
@@ -228,3 +230,34 @@ async def test_expire_scan_only_touches_active_items(web) -> None:
     async with context.session_factory() as session:
         statuses = [(await session.get(NoticeItem, item_id)).status for item_id in (confirmed, ignored, future)]
     assert statuses == [ItemStatus.EXPIRED, ItemStatus.IGNORED, ItemStatus.PENDING]
+
+
+def _feedback_forms(page: str, item_id: int) -> set[str]:
+    """页面上指向该事务的一键反馈表单的结论（不含纠正）。"""
+    pattern = re.compile(rf'action="/items/{item_id}/feedback"[^>]*>.*?name="verdict" value="(\w+)"', re.S)
+    return set(pattern.findall(page)) - {FeedbackVerdict.CORRECTED.value}
+
+
+@pytest.mark.parametrize("layout", list(UiLayout))
+async def test_handled_items_hide_redundant_buttons(web, layout: UiLayout) -> None:
+    client, context = web
+    await context.app_settings.update_ui_preferences(UiPreferences(layout, HomePage.TODAY, False))
+    now = now_millis()
+    confirmed, ignored, expired = await _add(
+        context,
+        _item("已确认的", now, status=ItemStatus.CONFIRMED, start_at=now + MILLIS_PER_DAY),
+        _item("已忽略的", now, status=ItemStatus.IGNORED, start_at=now + MILLIS_PER_DAY),
+        _item("已过期确认", now, status=ItemStatus.EXPIRED, deadline_at=now - MILLIS_PER_DAY),
+    )
+    await context.feedback.submit(expired, FeedbackVerdict.RELEVANT)
+    detail = (await client.get(f"/items/{confirmed}")).text
+    assert _feedback_forms(detail, confirmed) == {FeedbackVerdict.IRRELEVANT.value}
+    # 分诊板式的回车绑定在确认按钮上：没有确认按钮就没有 ⏎ 热键
+    assert 'data-hotkey="⏎"' not in detail
+    assert _feedback_forms((await client.get(f"/items/{ignored}")).text, ignored) == {FeedbackVerdict.RELEVANT.value}
+    expired_detail = (await client.get(f"/items/{expired}")).text
+    assert _feedback_forms(expired_detail, expired) == {FeedbackVerdict.IRRELEVANT.value}
+    assert CONFIRMED_EXPIRED_TEXT in expired_detail and "已过期" in expired_detail
+    archive = (await client.get(f"/archive?item={expired}")).text
+    assert CONFIRMED_EXPIRED_TEXT in archive
+    assert _feedback_forms(archive, expired) <= {FeedbackVerdict.IRRELEVANT.value}

@@ -16,7 +16,7 @@
 
 {% macro focus_row(view, return_to, show_check=true, show_status=false) -%}
 {% set item = view.item %}
-{% set is_confirmed = item.status == 'confirmed' %}
+{% set is_confirmed = item.status == 'confirmed' or view.is_confirmed_expired %}
 <li class="agenda-row{% if not show_check %} agenda-row-plain{% endif %}" data-status="{{ item.status }}"{% if view.is_overdue %} data-overdue{% endif %}>
   {% if show_check %}
   <div class="row-check">
@@ -45,7 +45,7 @@
       {{ time_chip(view) }}
       {{ reschedule_pill(item) }}
       {{ category_pill(item.category) }}
-      {% if show_status %}{{ badge(item.status) }}{% endif %}
+      {% if show_status %}{{ badge(item.status) }}{% if view.is_confirmed_expired %}<span class="pk-badge" data-variant="outline">已确认相关</span>{% endif %}{% endif %}
     </div>
     <div class="row-actions">
       {% if not is_confirmed %}{{ row_action(item, 'relevant', return_to, '确认') }}{% endif %}

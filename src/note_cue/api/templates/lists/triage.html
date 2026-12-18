@@ -64,6 +64,7 @@
               <span class="triage-row-line">
                 <span class="triage-row-meta">{{ item.category | label }} · {{ item.location or view.group_label }}</span>
                 {{ reschedule_pill(item) }}
+                {% if view.is_confirmed_expired %}<span class="pk-badge" data-variant="outline">已确认相关</span>{% endif %}
               </span>
             </a>
           </li>

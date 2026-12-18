@@ -63,6 +63,16 @@ class ItemDetail:
     week: list[DetailDay]
     """锚点所在周（没有锚点则本周）的七天，标出今天、锚点日、改期前的原定日。"""
 
+    @property
+    def is_confirmed(self) -> bool:
+        """已确认相关：状态为已确认，或已过期且人工确认过（这时不再显示「确认」按钮）。"""
+        return self.item.status == ItemStatus.CONFIRMED or self.view.is_confirmed_expired
+
+    @property
+    def is_ignored(self) -> bool:
+        """已忽略（这时不再显示「忽略」按钮）。"""
+        return self.item.status == ItemStatus.IGNORED
+
 
 @dataclass(frozen=True, slots=True)
 class NavCounts:
@@ -208,7 +218,8 @@ class DashboardService:
         async with self._session_factory() as session:
             items, total = await item_dao.list_page(session, query)
             labels = await group_dao.get_group_labels(session)
-        views = [build_view(item, now, self._tz, labels) for item in items]
+            handled = await feedback_dao.list_item_ids_with_feedback(session, [item.id for item in items])
+        views = [build_view(item, now, self._tz, labels, has_feedback=item.id in handled) for item in items]
         return _flat_page(scope, views, total, query.page, query.page_size)
 
     async def search(self, keyword: str, page: int, page_size: int) -> ListPage:
@@ -220,7 +231,8 @@ class DashboardService:
         async with self._session_factory() as session:
             items, total = await item_dao.search_page(session, keyword, page, page_size)
             labels = await group_dao.get_group_labels(session)
-        views = [build_view(item, now, self._tz, labels) for item in items]
+            handled = await feedback_dao.list_item_ids_with_feedback(session, [item.id for item in items])
+        views = [build_view(item, now, self._tz, labels, has_feedback=item.id in handled) for item in items]
         return _flat_page(ListScope.ITEMS, views, total, page, page_size)
 
     async def item_detail(self, item_id: int) -> ItemDetail:
@@ -239,7 +251,7 @@ class DashboardService:
             group_names = await group_dao.get_group_names(session)
             labels = await group_dao.get_group_labels(session)
         is_overdue = _is_overdue(item, has_feedback=bool(feedbacks), now=now)
-        view = build_view(item, now, self._tz, labels, is_overdue=is_overdue)
+        view = build_view(item, now, self._tz, labels, is_overdue=is_overdue, has_feedback=bool(feedbacks))
         return ItemDetail(item, feedbacks, notifications, group_names, view, detail_week(view, now, self._tz))
 
     async def list_groups(self) -> list[GroupView]:
