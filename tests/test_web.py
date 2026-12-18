@@ -9,6 +9,7 @@ from icalendar import Calendar
 
 from note_cue.api import dashboard_routes
 from note_cue.api.app import create_app
+from note_cue.api.deps import usd
 from note_cue.api.security import CooldownLimiter
 from note_cue.app_context import MissingConfigError, build_context
 from note_cue.clock import now_millis
@@ -18,7 +19,7 @@ from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatu
 from note_cue.consts.notify_consts import NotifyChannel, NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.time_consts import MILLIS_PER_DAY
-from note_cue.consts.web_consts import HomePage, ItemSortField, SettingsTab, UiLayout
+from note_cue.consts.web_consts import HomePage, ItemSortField, SettingsTab, TimeTone, UiLayout
 from note_cue.labels import KIND_LABELS, LABELS, SORT_LABELS, kind_label, label, sort_label
 from note_cue.model.orm import Base, Feedback, GroupInfo, ItemSource, NoticeItem, RawMessage
 from note_cue.service.settings_service import UiPreferences
@@ -151,6 +152,10 @@ async def test_escaping_and_feedback(web) -> None:
     page = (await client.get("/items")).text
     assert "<b>直播</b>" not in page and "&lt;b&gt;直播&lt;/b&gt;" in page
     detail = (await client.get(f"/items/{item_id}")).text
+    view = (await context.dashboard.item_detail(item_id)).view
+    assert view.item.id == item_id and view.anchor_at is not None and not view.is_deadline_anchor
+    assert view.tone == TimeTone.ACCENT and view.relative_text == "明天" and not view.is_overdue
+    assert view.group_label == "班级群"
     # 紧急度与推送类型的取值重名（digest），标签不能串
     assert ">摘要</span>" in detail and "每日摘要" not in detail
     assert "<script>alert(1)</script>" not in detail and "&lt;script&gt;" in detail
@@ -195,9 +200,19 @@ async def test_correction_validation_and_paging_limits(web) -> None:
     assert (await client.get("/archive?page=0")).status_code == 422
 
 
+def test_usd_filter() -> None:
+    assert usd(12300) == "$0.0123"
+    assert usd(0) == "$0.0000"
+    assert usd(1_234_567) == "$1.2346"
+    assert usd(50) == "$0.0001" and usd(49) == "$0.0000"
+    assert usd(None) == "—"
+
+
 async def test_group_tier_update(web) -> None:
     client, context, _ = web
     await _login(client)
+    page = await client.get("/groups")
+    assert page.status_code == 200 and "虚构群" in page.text
     token = await _csrf(client, "/groups")
     response = await client.post("/groups/900000001/tier", data={"tier": "ignore", "csrf_token": token})
     assert response.status_code == 303
