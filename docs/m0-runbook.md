@@ -20,10 +20,13 @@ docker compose --profile llbot up -d            # LLBot + note-cue 一起起
 
 打开看板 <http://127.0.0.1:8000/qq>：
 
-1. note-cue 首次连上 LLBot 时自动生成并设置 WebUI 口令（加密存在 note-cue 数据库），无需手动设置
-2. 在 <https://auth.luckylillia.com> 获取 Auth Token，填进「QQ 接入」页；Token 交给 LLBot 保存和校验，note-cue 不保存
+1. LLBot 管理口令（note-cue 访问 LLBot WebUI 用）：看板「LLBot 管理口令」卡片里填写的优先；没填写时自动读取 `data/llbot/webui_token.txt`；两者都没有、且 LLBot 还没设置口令时，才由 note-cue 生成并设置（加密存在 note-cue 数据库）。LLBot 已有口令而 note-cue 拿不到时，页面会提示填写，不会去猜
+2. 在 <https://auth.luckylillia.com> 获取 Auth Token，填进「Auth Token」卡片；Token 交给 LLBot 保存和校验，note-cue 不保存。之后可以在同一张卡片里随时更换
 3. 校验通过后页面出现二维码，用要接入的 QQ 号（可以先用小号）在手机 QQ 扫码
 4. 换号：点「退出并换号」，再扫码；登录过的账号可以在「登录过的账号」里免扫码登录
+5. 可以在「登录设备类型」里选择设备类型：电脑（和 Android 手表）类型扫码登录，iPad、iPhone、鸿蒙类型用 QQ 账号密码登录，细节见 README 的「登录设备类型」小节
+
+管理接口因口令连续错误被 LLBot 锁定时，页面会显示剩余时间，解除办法见 README 的「QQ 接入」一节。
 
 OneBot 11 正向 WebSocket（端口 3001，token 为 `.env` 的 `ONEBOT_TOKEN`）由 compose 的环境变量配置，无需在 LLBot WebUI 里手动添加。
 
