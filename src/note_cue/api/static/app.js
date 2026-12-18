@@ -7,6 +7,8 @@
   var THEME_KEY = "note-cue-theme";
   var ACCENT_KEY = "note-cue-accent";
   var DENSITY_KEY = "note-cue-density";
+  // 与 theme-init.js 的白名单一致：只接受设置页色板里的强调色
+  var ACCENT_VALUES = ["neutral", "blue", "violet", "cyan", "green", "amber", "orange", "rose"];
   var DENSITY_VALUES = ["compact", "comfortable", "spacious"];
   var DENSITY_ATTRIBUTE = "data-density";
   var DENSITY_CHOICE_ATTRIBUTE = "data-density-choice";
@@ -121,6 +123,9 @@
     swatches.forEach(function (swatch) {
       swatch.addEventListener("click", function () {
         var name = swatch.getAttribute("data-accent-value");
+        if (ACCENT_VALUES.indexOf(name) < 0) {
+          return;
+        }
         applyWithCrossfade(function () {
           root.setAttribute("data-accent", name);
         });

@@ -17,7 +17,7 @@
   {% endif %}
   <div class="form-field">
     <label class="pk-label" for="password">口令</label>
-    <input class="pk-input" id="password" type="password" name="password" required autofocus maxlength="256" autocomplete="current-password" {% if error %}aria-invalid="true"{% endif %}>
+    <input class="pk-input" id="password" type="password" name="password" required autofocus maxlength="{{ form_limits.password }}" autocomplete="current-password" {% if error %}aria-invalid="true"{% endif %}>
   </div>
   <button type="submit" class="pk-btn auth-submit">登录</button>
 </form>

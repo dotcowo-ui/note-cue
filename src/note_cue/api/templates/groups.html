@@ -3,7 +3,6 @@
 {% extends "base.html" %}
 {% block title %}群分级 · note-cue{% endblock %}
 {% block styles %}<link rel="stylesheet" href="/static/css/groups.css">{% endblock %}
-{% set MICRO_USD_PER_USD = 1000000 %}
 {% set TIER_HINTS = {
   'full': '所有非闲聊消息都交给模型判断',
   'notice_only': '只处理 @我、@全体成员 与群公告',
