@@ -1,29 +1,63 @@
 {# 聚焦板式右栏。变量：rail (RailView)、stats (DashboardStats)。 #}
-{% from "_macros.html" import day_dots with context %}
+{% from "_icons.html" import icon %}
 <aside class="rail" aria-label="概览">
-  <section>
-    <h2 class="section-title">下一件事</h2>
+  <section class="rail-card rail-next" aria-labelledby="rail-next-title">
+    <h2 class="rail-title" id="rail-next-title">下一件事</h2>
     {% if rail.next_view %}
-    <p><a class="link" href="/items/{{ rail.next_view.item.id }}">{{ rail.next_view.item.title }}</a></p>
-    <p class="numeric">{{ rail.next_countdown }}</p>
-    <p class="muted numeric">{{ rail.next_view.time_text }}{% if rail.next_view.item.location %} · {{ rail.next_view.item.location }}{% endif %}</p>
+    {% set next_item = rail.next_view.item %}
+    <a class="rail-next-name" href="/items/{{ next_item.id }}">{{ next_item.title }}</a>
+    <p class="countdown numeric">
+      {%- for part in rail.next_countdown.split(' ') -%}
+      <span class="{{ 'countdown-value' if part.isdigit() else 'countdown-unit' }}">{{ part }}</span>
+      {%- endfor -%}
+    </p>
+    <p class="rail-next-meta numeric">{{ rail.next_view.time_text }}{% if next_item.location %} · {{ next_item.location }}{% endif %}</p>
     {% else %}
-    <p class="muted">接下来没有带时间的事务。</p>
+    <p class="rail-empty">接下来没有带时间的事务。</p>
     {% endif %}
   </section>
-  <section>
-    <h2 class="section-title">未来 {{ rail.timeline | length }} 天</h2>
-    <ol>
-      {% for cell in rail.timeline %}<li class="numeric">{{ cell.day.day }} {{ day_dots(cell) }}</li>{% endfor %}
+
+  <section class="rail-card" aria-labelledby="rail-timeline-title">
+    <h2 class="rail-title" id="rail-timeline-title">未来 {{ rail.timeline | length }} 天</h2>
+    <ol class="timeline">
+      {% for cell in rail.timeline %}
+      <li class="timeline-day"{% if cell.is_today %} aria-current="date"{% endif %}>
+        {% if cell.categories %}
+        <i class="timeline-mark" data-category="{{ cell.categories[0] }}" aria-hidden="true"></i>
+        {% else %}
+        <i class="timeline-mark" aria-hidden="true"></i>
+        {% endif %}
+        <span class="timeline-date numeric">{{ cell.day.day }}</span>
+        <span class="visually-hidden">{{ cell.day.month }}月{{ cell.day.day }}日{% if cell.count %} {{ cell.count }} 件事{% endif %}</span>
+      </li>
+      {% endfor %}
     </ol>
   </section>
-  <section>
-    <h2 class="section-title">{{ rail.month.title }}</h2>
-    <table>
-      {% for week in rail.month.weeks %}
-      <tr>{% for cell in week %}<td class="numeric{% if not cell.is_current_month %} muted{% endif %}" {% if cell.is_today %}aria-current="date"{% endif %}>{{ cell.day.day }}{{ day_dots(cell) }}</td>{% endfor %}</tr>
-      {% endfor %}
+
+  <section class="rail-card" aria-labelledby="rail-month-title">
+    <div class="rail-card-head">
+      <h2 class="rail-title rail-month-title" id="rail-month-title">{{ rail.month.title }}</h2>
+      <a class="icon-btn" href="/calendar" aria-label="打开日历" title="打开日历">{{ icon('chevron-right') }}</a>
+    </div>
+    <table class="mini-month">
+      <thead>
+        <tr>{% for cell in rail.month.weeks[0] %}<th scope="col">{{ cell.weekday_text }}</th>{% endfor %}</tr>
+      </thead>
+      <tbody>
+        {% for week in rail.month.weeks %}
+        <tr>
+          {% for cell in week %}
+          <td class="mini-day{% if not cell.is_current_month %} is-outside{% endif %}"{% if cell.is_today %} aria-current="date"{% endif %}>
+            <span class="mini-day-number numeric">{{ cell.day.day }}</span>
+            <span class="mini-day-dots" aria-hidden="true">{% for category in cell.categories[:3] %}<i class="dot" data-category="{{ category }}"></i>{% endfor %}</span>
+            {% if cell.count %}<span class="visually-hidden">{{ cell.count }} 件事</span>{% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
     </table>
   </section>
-  <p class="muted numeric">已收消息 {{ '{:,}'.format(stats.message_count) }} · 今日模型调用 {{ '{:,}'.format(stats.usage_today.calls) }} · ${{ '%.4f' % (stats.usage_today.cost_micro_usd / 1000000) }}</p>
+
+  <p class="rail-card rail-stats numeric">已收消息 {{ '{:,}'.format(stats.message_count) }} · 今日模型调用 {{ '{:,}'.format(stats.usage_today.calls) }} · {{ stats.usage_today.cost_micro_usd | usd }}</p>
 </aside>
