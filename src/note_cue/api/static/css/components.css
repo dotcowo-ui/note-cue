@@ -66,8 +66,6 @@
 .toolbar .pk-select { width: 8.5rem; }
 .badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .table-wrap { overflow-x: auto; }
-.pk-table .cell-title { min-width: 14rem; font-weight: var(--font-weight-medium); }
-.pk-table .cell-title .badge-row { display: inline-flex; margin-left: var(--space-2); vertical-align: middle; }
 .pk-table td.empty { height: 6rem; color: var(--muted-foreground); text-align: center; }
 .pk-table .inline-form { display: flex; align-items: center; gap: var(--space-2); }
 .pk-table .inline-form .pk-select { width: 9rem; }
