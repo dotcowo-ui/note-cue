@@ -1,0 +1,74 @@
+{# 「QQ 接入」页：登录设备类型卡片。由 qq.html 引入；device 为 None 时不渲染。 #}
+{% set DEVICE_NOTICES = {
+  'changed': ('success', '设备类型已切换', 'LLBot 正在重启协议插件，稍后按新类型重新登录；不同类型的登录记录分开保存。'),
+  'unchanged': ('success', '设备类型没有变化', '所选类型就是当前类型。'),
+  'confirm_required': ('warning', '需要确认', '请勾选「我知道切换会断开当前登录」后再提交。'),
+  'invalid': ('destructive', '内容不合法', '请从列表里选择设备类型。'),
+  'online': ('warning', '已登录，不能切换', '请先退出登录，再更改设备类型。'),
+  'not_direct': ('warning', '不能切换', '当前登录方式不支持选择设备类型。'),
+  'token_unsupported': ('warning', '不能切换', '当前 Auth Token 不支持这个类型。'),
+  'conflict': ('destructive', '配置已被别处修改', '配置已被别处修改，请刷新后重试。'),
+  'llbot_failed': ('destructive', 'LLBot 没有完成操作', '没能读取或保存 LLBot 的设备类型设置，请稍后再试。'),
+} %}
+{% set DEVICE_NOTES = {
+  'linux': '模拟电脑 QQ，扫码登录，功能最全。是否会和你自己电脑上的 QQ 互相挤下线：未验证。',
+  'macos': '模拟电脑 QQ，扫码登录，功能最全。是否会和你自己电脑上的 QQ 互相挤下线：未验证。',
+  'windows': '模拟电脑 QQ，扫码登录，功能最全。是否会和你自己电脑上的 QQ 互相挤下线：未验证。',
+  'watch': '模拟 Android 手表 QQ，扫码登录。拿不到群历史消息和群成员列表，断线补漏会失效。是否和你的手机、电脑 QQ 互相挤下线：未验证。',
+  'ipad': '模拟平板 QQ，需要 QQ 账号密码登录，可能还要过滑块与新设备验证。是否和你的手机、电脑 QQ 互相挤下线、群历史等功能能否使用：未验证。',
+  'harmonypad': '模拟平板 QQ，需要 QQ 账号密码登录，可能还要过滑块与新设备验证。是否和你的手机、电脑 QQ 互相挤下线、群历史等功能能否使用：未验证。',
+  'iphone': '模拟手机 QQ，需要 QQ 账号密码登录。会与手机 QQ 互踢。群历史等功能能否使用：未验证。',
+  'harmony': '模拟手机 QQ，需要 QQ 账号密码登录。会与手机 QQ 互踢。群历史等功能能否使用：未验证。',
+} %}
+{% set UNAVAILABLE_REASONS = {'token_unsupported': '当前 Auth Token 不支持这个类型'} %}
+<section class="pk-card qq-card" id="qq-device">
+  <div class="pk-card-header">
+    <div class="pk-card-title">登录设备类型</div>
+    <div class="pk-card-description">LLBot 登录时假装成哪种 QQ 客户端。</div>
+    <div class="pk-card-action"><span class="pk-badge" data-variant="secondary">{{ device.current_label }}</span></div>
+  </div>
+  <div class="pk-card-content form-grid">
+    {% if device_notice %}
+    <div class="pk-alert" data-variant="{{ DEVICE_NOTICES[device_notice][0] }}" role="status">
+      {{ icon('alert') }}
+      <div class="pk-alert-title">{{ DEVICE_NOTICES[device_notice][1] }}</div>
+      <div class="pk-alert-description">{{ DEVICE_NOTICES[device_notice][2] }}</div>
+    </div>
+    {% endif %}
+    {% if not device.is_available %}
+      <p class="muted">暂时读不到 LLBot 的设备类型设置，稍后刷新本页再试。</p>
+    {% elif not device.is_direct %}
+      <p>当前登录方式不支持选择设备类型。</p>
+    {% else %}
+      {% if not device.is_token_scope_known %}
+      <p class="qq-device-hint">暂时无法确认 Auth Token 支持哪些设备类型，下面先全部列出。</p>
+      {% endif %}
+      {% if device.is_online %}
+      <p class="qq-device-hint">当前类型：{{ device.current_label }}。退出登录后才能更改。</p>
+      {% endif %}
+      {% if device.can_change %}<form method="post" action="/qq/device" class="form-grid">
+        {{ csrf_field() }}{% endif %}
+        <fieldset class="qq-device-options">
+          <legend class="qq-visually-hidden">设备类型</legend>
+          {% for option in device.options %}
+          <label class="qq-device-option"{% if not option.is_selectable %} data-disabled{% endif %}>
+            <input class="qq-device-radio" type="radio" name="protocol" value="{{ option.protocol.value }}"{% if option.is_current %} checked{% endif %}{% if not option.is_selectable %} disabled{% endif %}{% if device.can_change and option.is_selectable %} required{% endif %}>
+            <span class="qq-device-text">
+              <span class="qq-device-name">
+                {{ option.label }}
+                <span class="pk-badge" data-variant="outline">{{ '扫码登录' if option.login_method.value == 'qr' else '账号密码登录' }}</span>
+                {% if option.is_current %}<span class="pk-badge" data-variant="success">当前</span>{% endif %}
+              </span>
+              <span class="qq-device-note">{{ DEVICE_NOTES[option.protocol.value] }}</span>
+              {% if option.unavailable_reason %}<span class="qq-device-reason">{{ UNAVAILABLE_REASONS[option.unavailable_reason.value] }}</span>{% endif %}
+            </span>
+          </label>
+          {% endfor %}
+        </fieldset>
+      {% if device.can_change %}
+        <label class="setting-check qq-device-confirm"><input class="pk-checkbox" type="checkbox" name="confirm" value="{{ device_confirm_value }}" required> 我知道切换会断开当前登录，之后需要重新登录（扫码或账号密码）；不同类型的登录记录分开保存。</label>
+        <div class="form-actions"><button type="submit" class="pk-btn">切换设备类型</button></div>
+      </form>{% endif %}
+    {% endif %}
+  </div>
+</section>

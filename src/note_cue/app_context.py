@@ -25,7 +25,9 @@ from note_cue.service.item_service import ItemService
 from note_cue.service.mail_template_service import MailTemplateService
 from note_cue.service.notify_service import NotifyService
 from note_cue.service.pipeline import Pipeline
+from note_cue.service.qq_device_service import QqDeviceService
 from note_cue.service.qq_login_service import QqLoginService
+from note_cue.service.qq_password_login_service import QqPasswordLoginService
 from note_cue.service.settings_service import SettingsService
 from note_cue.service.sync_service import SyncService
 
@@ -57,6 +59,8 @@ class AppContext:
     app_settings: SettingsService
     pipeline: Pipeline
     qq_login: QqLoginService
+    qq_device: QqDeviceService
+    qq_password_login: QqPasswordLoginService
     closers: list[Closer] = field(default_factory=list)
 
     async def close(self) -> None:
@@ -149,5 +153,7 @@ def build_context(
         app_settings=app_settings,
         pipeline=pipeline,
         qq_login=QqLoginService(llbot),
+        qq_device=QqDeviceService(llbot),
+        qq_password_login=QqPasswordLoginService(llbot),
         closers=closers,
     )

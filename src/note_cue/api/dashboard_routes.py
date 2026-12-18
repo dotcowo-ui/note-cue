@@ -14,6 +14,7 @@ from note_cue.api.forms import (
     SecretTokenForm,
     SmtpSettingsForm,
 )
+from note_cue.api.qq_device_routes import load_qq_page
 from note_cue.api.render import (
     HTTP_BAD_REQUEST,
     HTTP_NOT_FOUND,
@@ -34,6 +35,15 @@ from note_cue.api.security import (
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.llbot_consts import MAX_AUTH_TOKEN_LENGTH, MAX_QUICK_LOGIN_ACCOUNTS, QQ_STATUS_POLL_SECONDS
 from note_cue.consts.notify_consts import NotifyChannel, SmtpSecurity
+from note_cue.consts.qq_device_consts import (
+    DEVICE_CONFIRM_VALUE,
+    MAX_CAPTCHA_FIELD_LENGTH,
+    MAX_NEW_DEVICE_SIG_LENGTH,
+    MAX_QQ_PASSWORD_LENGTH,
+    PASSWORD_LOGIN_WINDOW_SECONDS,
+    PasswordLoginNotice,
+    QqDeviceNotice,
+)
 from note_cue.consts.setting_consts import (
     MAX_EMAIL_LENGTH,
     MAX_HOSTNAME_LENGTH,
@@ -431,16 +441,31 @@ def _qq_redirect(notice: QqNotice) -> RedirectResponse:
 
 
 @protected.get("/qq", response_class=HTMLResponse)
-async def qq_page(request: Request, notice: Annotated[QqNotice | None, Query()] = None) -> HTMLResponse:
-    """QQ 接入页：LLBot 管理口令、Auth Token 录入与更换、扫码登录、快速登录登录过的账号、退出换号。"""
-    view = await get_context(request).qq_login.view()
+async def qq_page(
+    request: Request,
+    notice: Annotated[QqNotice | None, Query()] = None,
+    device_notice: Annotated[QqDeviceNotice | None, Query()] = None,
+    password_notice: Annotated[PasswordLoginNotice | None, Query()] = None,
+    retry_after: Annotated[int, Query(ge=0, le=PASSWORD_LOGIN_WINDOW_SECONDS)] = 0,
+) -> HTMLResponse:
+    """QQ 接入页：登录（扫码或账号密码）、登录过的账号、设备类型、Auth Token、LLBot 管理口令。"""
+    page = await load_qq_page(get_context(request))
     return await render_page(
         request,
         "qq.html",
         {
-            "view": view,
-            "password_source_label": WEBUI_PASSWORD_SOURCE_LABELS[view.password.source],
-            "token_validation_label": TOKEN_VALIDATION_LABELS.get(view.token_validation, ""),
+            "view": page.login,
+            "password_source_label": WEBUI_PASSWORD_SOURCE_LABELS[page.login.password.source],
+            "token_validation_label": TOKEN_VALIDATION_LABELS.get(page.login.token_validation, ""),
+            "device": page.device,
+            "password_login": page.password,
+            "device_notice": device_notice,
+            "password_notice": password_notice,
+            "retry_after": retry_after,
+            "device_confirm_value": DEVICE_CONFIRM_VALUE,
+            "max_qq_password_length": MAX_QQ_PASSWORD_LENGTH,
+            "max_captcha_length": MAX_CAPTCHA_FIELD_LENGTH,
+            "max_new_device_sig_length": MAX_NEW_DEVICE_SIG_LENGTH,
             "notice": notice,
             "max_token_length": MAX_AUTH_TOKEN_LENGTH,
             "poll_seconds": QQ_STATUS_POLL_SECONDS,

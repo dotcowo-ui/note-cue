@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}QQ 接入 · note-cue{% endblock %}
-{% block styles %}<link rel="stylesheet" href="/static/css/settings.css">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css"><link rel="stylesheet" href="/static/css/qq-device.css">{% endblock %}
+{% block scripts %}<script src="/static/js/qq-device.js" defer></script>{% endblock %}
 {% set NOTICES = {
   'token_submitted': ('success', 'Auth Token 已提交', 'LLBot 正在校验，下方「Auth Token」卡片会显示结果。'),
   'password_saved': ('success', '管理口令已保存', '已改用看板保存的口令；LLBot 锁定期间会等解锁后再发送。'),
@@ -66,6 +67,8 @@
         <p>先在 <a class="link" href="https://auth.luckylillia.com" target="_blank" rel="noopener noreferrer">auth.luckylillia.com</a> 获取 Auth Token，填到下方「Auth Token」卡片。Token 交给 LLBot 保存和校验，note-cue 不保存它。</p>
       {% elif view.stage == 'checking_auth_token' %}
         <p>LLBot 正在校验 Auth Token，通常几秒钟，完成后本页会自动刷新。</p>
+      {% elif view.stage == 'need_scan' and view.is_password_device %}
+        <p>当前设备类型需要 QQ 账号密码登录，请在下方「账号密码登录」里操作。登录成功后本页会自动刷新。</p>
       {% elif view.stage == 'need_scan' %}
         <p>用要接入的 QQ 号（可以先用小号）在手机 QQ 里扫码登录。登录成功后本页会自动刷新。</p>
       {% endif %}
@@ -84,7 +87,8 @@
     {% endif %}
   </section>
 
-  {% if view.stage == 'need_scan' %}
+  {% if password_login %}{% include "_qq_password_login.html" %}{% endif %}
+  {% if view.stage == 'need_scan' and not view.is_password_device %}
   <section class="pk-card qq-card">
     <div class="pk-card-header">
       <div class="pk-card-title">扫码登录</div>
@@ -93,15 +97,31 @@
     <div class="pk-card-content qq-qrcode">
       {% if view.qrcode %}<img src="{{ view.qrcode }}" alt="QQ 登录二维码" width="220" height="220">{% else %}<p class="muted">暂无二维码</p>{% endif %}
     </div>
+    {% if not view.qrcode and (view.qrcode_error or view.is_sign_rejected_suspected) %}
+    <div class="pk-card-content form-grid">
+      {% if view.qrcode_error %}
+      <div class="pk-alert" data-variant="warning" role="status">
+        {{ icon('alert') }}
+        <div class="pk-alert-title">LLBot 的提示</div>
+        <div class="pk-alert-description">{{ view.qrcode_error }}</div>
+      </div>
+      {% endif %}
+      {% if view.is_sign_rejected_suspected %}
+      <p class="qq-device-hint">Auth Token 校验通过，但 LLBot 的签名服务拒绝了请求，可能是 Token 的权限、有效期或设备绑定问题，请到 <a class="link" href="https://auth.luckylillia.com" target="_blank" rel="noopener noreferrer">auth.luckylillia.com</a> 检查或重新获取；拿到新 Token 后可以在下方 <a class="link" href="#auth-token">Auth Token 卡片</a>更换。</p>
+      {% endif %}
+      <p class="muted">具体原因在 LLBot 的日志里：<code class="mono">docker compose --profile llbot logs --tail 50 llbot</code>。取码失败后本页不会自动反复重试，需要时点「换一张」。</p>
+    </div>
+    {% endif %}
     <div class="pk-card-footer form-actions">
       <form method="post" action="/qq/qrcode/refresh">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('refresh') }} 换一张</button></form>
     </div>
   </section>
-  {% if view.quick_accounts %}
+  {% endif %}
+  {% if view.stage == 'need_scan' and view.quick_accounts %}
   <section class="pk-card qq-card">
     <div class="pk-card-header">
       <div class="pk-card-title">登录过的账号</div>
-      <div class="pk-card-description">免扫码直接登录。</div>
+      <div class="pk-card-description">不用重新{{ '输密码' if view.is_password_device else '扫码' }}，直接登录。</div>
     </div>
     <div class="pk-card-content table-wrap">
       <table class="pk-table">
@@ -119,7 +139,8 @@
     </div>
   </section>
   {% endif %}
-  {% endif %}
+
+  {% if device %}{% include "_qq_device.html" %}{% endif %}
 
   {% if view.stage in TOKEN_STAGES %}
   <section class="pk-card qq-card" id="auth-token">

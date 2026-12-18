@@ -49,6 +49,17 @@ from note_cue.consts.llbot_consts import (
     WebuiPasswordSlot,
     WebuiPasswordSource,
 )
+from note_cue.consts.qq_device_consts import (
+    LOGIN_CANCEL_PATH,
+    LOGIN_CAPTCHA_PATH,
+    LOGIN_NEW_DEVICE_PATH,
+    LOGIN_STATE_PATH,
+    PASSWORD_LOGIN_PATH,
+    PLUGIN_CONFIG_PATH,
+    PLUGIN_SCHEMA_PATH,
+    PLUGINS_PATH,
+    SUPPORTED_PROTOCOLS_PATH,
+)
 from note_cue.consts.time_consts import MILLIS_PER_MINUTE
 
 logger = logging.getLogger(__name__)
@@ -288,6 +299,62 @@ class LlbotClient:
         """退出当前账号。"""
         await self._call("POST", LOGOUT_PATH)
 
+    async def get_supported_protocols(self) -> dict[str, Any]:
+        """签名服务允许当前 Auth Token 使用的纯协议：``protocols``、``quas``、``source``。"""
+        return await self._call("GET", SUPPORTED_PROTOCOLS_PATH)
+
+    async def list_plugins(self) -> list[Any]:
+        """已安装的插件列表，元素含 ``id``、``name`` 等；内容不可信，由调用方检查。"""
+        data = await self._call_data("GET", PLUGINS_PATH)
+        return data if isinstance(data, list) else []
+
+    async def get_plugin_schema(self, plugin_id: str) -> dict[str, Any]:
+        """插件配置：``effective``（含默认值的生效配置）与 ``rev``（乐观锁版本）。
+
+        Args:
+            plugin_id: 插件 id，调用方须先按 ``PLUGIN_ID_PATTERN`` 校验。
+        """
+        return await self._call("GET", PLUGIN_SCHEMA_PATH.format(plugin_id=plugin_id))
+
+    async def update_plugin_config(self, plugin_id: str, config: dict[str, Any], if_rev: str | int) -> None:
+        """整体写入插件配置；``if_rev`` 与 LLBot 当前版本不一致时 LLBot 返回 409。
+
+        Args:
+            plugin_id: 插件 id，调用方须先按 ``PLUGIN_ID_PATTERN`` 校验。
+            config: 完整配置。
+            if_rev: 读取配置时拿到的 ``rev``。
+
+        Raises:
+            LlbotRequestError: LLBot 拒绝，冲突时 ``status_code`` 为 409。
+        """
+        await self._call(
+            "PUT", PLUGIN_CONFIG_PATH.format(plugin_id=plugin_id), json={"config": config, "ifRev": if_rev}
+        )
+
+    async def get_password_login_state(self) -> dict[str, Any]:
+        """账号密码登录的进度：``phase``、``message``、``error``、``captcha``、``newDevice`` 等。"""
+        return await self._call("GET", LOGIN_STATE_PATH)
+
+    async def password_login(self, uin: str, password: str) -> dict[str, Any]:
+        """发起账号密码登录，返回登录进度。密码只放在这一次请求体里，不记日志、不进异常信息。
+
+        Raises:
+            LlbotRequestError: LLBot 拒绝，``message`` 为它给出的原因。
+        """
+        return await self._call("POST", PASSWORD_LOGIN_PATH, json={"uin": uin, "password": password})
+
+    async def submit_login_captcha(self, ticket: str, randstr: str) -> dict[str, Any]:
+        """提交滑块验证结果；sid 由 LLBot 沿用本次登录流程里记下的值。"""
+        return await self._call("POST", LOGIN_CAPTCHA_PATH, json={"ticket": ticket, "randstr": randstr})
+
+    async def submit_new_device_sig(self, sig: str) -> dict[str, Any]:
+        """手动提交新设备验证凭证（``deviceCheckSucceedSig``）。"""
+        return await self._call("POST", LOGIN_NEW_DEVICE_PATH, json={"sig": sig})
+
+    async def cancel_password_login(self) -> None:
+        """取消进行中的账号密码登录。"""
+        await self._call("POST", LOGIN_CANCEL_PATH)
+
     async def close(self) -> None:
         """关闭 HTTP 客户端。"""
         await self._client.aclose()
@@ -306,8 +373,16 @@ class LlbotClient:
         )
 
     async def _call(
-        self, method: str, path: str, *, json: dict[str, str] | None = None, params: dict[str, str] | None = None
+        self, method: str, path: str, *, json: dict[str, Any] | None = None, params: dict[str, str] | None = None
     ) -> dict[str, Any]:
+        """带鉴权调用 LLBot，返回对象形式的 ``data``；``data`` 不是对象时返回空字典。"""
+        data = await self._call_data(method, path, json=json, params=params)
+        return data if isinstance(data, dict) else {}
+
+    async def _call_data(
+        self, method: str, path: str, *, json: dict[str, Any] | None = None, params: dict[str, str] | None = None
+    ) -> Any:
+        """带鉴权调用 LLBot 并返回响应里原样的 ``data``（类型不可信，由调用方检查）。所有请求都经这里鉴权。"""
         async with self._mutex:
             self._raise_if_locked()
             url = self._base_url + self._instance_prefix + path
@@ -334,9 +409,9 @@ class LlbotClient:
         url: str,
         credentials: _Credentials,
         *,
-        json: dict[str, str] | None,
+        json: dict[str, Any] | None,
         params: dict[str, str] | None,
-    ) -> dict[str, Any]:
+    ) -> Any:
         """没有可发送的口令：不带口令探测一次（LLBot 不计入错误次数），只有 LLBot 还没设置口令时才设置。"""
         response = await self._send(method, url, None, json=json, params=params)
         reason = response.headers.get(WEBUI_AUTH_REASON_HEADER)
@@ -451,7 +526,7 @@ class LlbotClient:
         url: str,
         plain: str | None,
         *,
-        json: dict[str, str] | None = None,
+        json: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
         headers = {WEBUI_TOKEN_HEADER: hash_webui_password(plain)} if plain else None
@@ -475,7 +550,7 @@ class LlbotClient:
         logger.info("llbot webui password initialized by note-cue")
 
     @staticmethod
-    def _unwrap(response: httpx.Response) -> dict[str, Any]:
+    def _unwrap(response: httpx.Response) -> Any:
         try:
             body = response.json()
         except ValueError as e:
@@ -483,5 +558,4 @@ class LlbotClient:
         if not isinstance(body, dict) or not body.get("success"):
             message = body.get("message") if isinstance(body, dict) else ""
             raise LlbotRequestError(str(message or ""), response.status_code)
-        data = body.get("data")
-        return data if isinstance(data, dict) else {}
+        return body.get("data")
