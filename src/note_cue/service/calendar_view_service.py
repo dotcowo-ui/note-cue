@@ -232,7 +232,10 @@ class CalendarPage:
     views: list[ItemView]
     """时间（或改期前的原定时间）落在这七天里的事务。"""
     pending: list[ItemView]
-    """右侧面板：全部待确认事务，不限于这一周；按时间先后，时间未定的排最后。"""
+    """右侧面板：待确认事务，不限于这一周；按时间先后，时间未定的排最后。
+    看板快照被截断时只含其中最紧迫的那些。"""
+    pending_total: int
+    """库里待确认事务的真实总数（面板标题上的数字），不受快照条数上限影响。"""
     previous_day: date | None
     """「上一周」链接指向的日期；超出允许的年份范围为 None。"""
     next_day: date | None
@@ -246,6 +249,11 @@ class CalendarPage:
     next_view: ItemView | None
     """最近一件还没到时间的活跃事务。"""
     legend: tuple[ItemCategory, ...]
+
+    @property
+    def is_pending_truncated(self) -> bool:
+        """待确认事务多于面板里列出的条数。"""
+        return len(self.pending) < self.pending_total
 
 
 def is_day_in_range(day: date) -> bool:
@@ -592,8 +600,13 @@ class CalendarViewService:
                 session, heat_start, heat_end, ACTIVE_STATUSES, MAX_CALENDAR_ITEMS
             )
             labels = await group_dao.get_group_labels(session)
+            pending_total = await item_dao.count_active(session, statuses=(ItemStatus.PENDING,))
         week_views = [build_view(item, now, tz, labels) for item in items]
         active = [entry for entry in snapshot.views if not entry.is_overdue]
+        # 快照截断时按时间早的在前保留，最远的未来事务可能被截掉；热力条覆盖的四周事务单独查过，
+        # 一并纳入「下一件事」的候选，保证近期的下一件事不会因为截断而丢失
+        heat_views = [build_view(item, now, tz, labels) for item in heat_items]
+        candidates = list({entry.item.id: entry for entry in (*active, *heat_views)}.values())
         return CalendarPage(
             view=view,
             today=today,
@@ -605,12 +618,13 @@ class CalendarViewService:
             week=build_week(week_views, days, today, tz),
             views=week_views,
             pending=sorted((view for view in active if view.item.status == ItemStatus.PENDING), key=_pending_sort_key),
+            pending_total=pending_total,
             previous_day=_neighbor_week(days[0], -1),
             next_day=_neighbor_week(days[0], 1),
             is_current_week=today in days,
             now_marker=now_marker(now, days, tz),
             hour_marks=hour_marks(),
             heatmap=build_heatmap(heat_items, today, tz),
-            next_view=next_upcoming(active, now),
+            next_view=next_upcoming(candidates, now),
             legend=LEGEND_CATEGORIES,
         )

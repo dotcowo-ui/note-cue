@@ -33,7 +33,9 @@
     {{ reschedule_pill(item) }}
   </p>
   <p class="event-card-line">{{ icon('clock') }}<span class="numeric">{{ view.time_text }}</span>{{ time_chip(view) }}</p>
-  {% if item.previous_start_at or item.previous_deadline_at %}<p class="event-card-line">{{ reschedule_compare(item) }}</p>{% endif %}
+  {# 宏在开始、截止都没真正变过时不输出任何内容，此时这一行整个不渲染 #}
+  {% set compare = reschedule_compare(item) | trim %}
+  {% if compare %}<p class="event-card-line">{{ compare }}</p>{% endif %}
   {% if item.location %}<p class="event-card-line">{{ icon('map-pin') }}<span>{{ item.location }}</span></p>{% endif %}
   <p class="event-card-line">{{ icon('users') }}<span>来源：{{ view.group_label }}</span></p>
   {% if item.summary %}<p class="event-card-summary">{{ item.summary }}</p>{% endif %}
@@ -185,7 +187,8 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
   </section>
 
   <aside class="cal-pending" aria-labelledby="pending-title">
-    <h2 class="cal-pending-title" id="pending-title">未安排 · 待确认 <span class="cal-count numeric">{{ cal.pending | length }}</span></h2>
+    <h2 class="cal-pending-title" id="pending-title">未安排 · 待确认 <span class="cal-count numeric">{{ cal.pending_total }}</span></h2>
+    {% if cal.is_pending_truncated %}<p class="pending-note muted">只列出最紧迫的 {{ cal.pending | length }} 件，<a class="link" href="/inbox">在收件箱查看全部</a></p>{% endif %}
     <ul class="pending-list">
       {% for view in cal.pending %}
       {% set item = view.item %}
