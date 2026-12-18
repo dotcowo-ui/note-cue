@@ -144,16 +144,26 @@ def test_format_moment(millis: int, expected: str) -> None:
     assert format_moment(millis, NOW, TZ) == expected
 
 
+def test_overdue_across_midnight_counts_minutes() -> None:
+    """截止昨天 23:59、现在 00:01，只逾期 2 分钟，不能说「逾期 1 天」。"""
+    just_after_midnight = _at(2026, 12, 16, 0, 1)
+    text, _ = relative_time(_at(2026, 12, 15, 23, 59), just_after_midnight, TZ, is_deadline=True)
+    assert text == "逾期 2 分钟"
+
+
 @pytest.mark.parametrize(
     ("anchor", "is_deadline", "expected"),
     [
         (None, False, ("未定", TimeTone.MUTED)),
         (_at(2026, 12, 14, 18), True, ("逾期 2 天", TimeTone.DANGER)),
-        (_at(2026, 12, 15, 23), True, ("逾期 1 天", TimeTone.DANGER)),
+        (_at(2026, 12, 15, 9), True, ("逾期 1 天", TimeTone.DANGER)),
+        (_at(2026, 12, 15, 23), True, ("逾期 11 小时", TimeTone.DANGER)),
         (NOW - 3 * MILLIS_PER_HOUR, True, ("逾期 3 小时", TimeTone.DANGER)),
-        (NOW - 10 * MILLIS_PER_MINUTE, True, ("刚刚逾期", TimeTone.DANGER)),
+        (NOW - 10 * MILLIS_PER_MINUTE, True, ("逾期 10 分钟", TimeTone.DANGER)),
+        (NOW - 30 * MILLIS_PER_SECOND, True, ("刚刚逾期", TimeTone.DANGER)),
         (NOW - 3 * MILLIS_PER_HOUR, False, ("已开始", TimeTone.DANGER)),
-        (_at(2026, 12, 15, 19), False, ("已过 1 天", TimeTone.DANGER)),
+        (_at(2026, 12, 15, 19), False, ("已开始", TimeTone.DANGER)),
+        (_at(2026, 12, 15, 9), False, ("已过 1 天", TimeTone.DANGER)),
         (NOW + 3 * MILLIS_PER_HOUR + 12 * MILLIS_PER_MINUTE, False, ("3 小时 12 分后", TimeTone.ACCENT)),
         (NOW + 45 * MILLIS_PER_MINUTE, True, ("45 分钟后", TimeTone.ACCENT)),
         (NOW + 30 * MILLIS_PER_SECOND, False, ("现在", TimeTone.ACCENT)),
@@ -175,7 +185,7 @@ def test_relative_time(anchor: int | None, is_deadline: bool, expected: tuple[st
         (21 * 24 * MILLIS_PER_HOUR, "21 天"),
         ((2 * 24 + 3) * MILLIS_PER_HOUR + 59 * MILLIS_PER_MINUTE, "2 天 3 小时"),
         (3 * MILLIS_PER_HOUR + 12 * MILLIS_PER_MINUTE, "3 小时 12 分"),
-        (3 * MILLIS_PER_HOUR, "3 小时 0 分"),
+        (3 * MILLIS_PER_HOUR, "3 小时"),
         (45 * MILLIS_PER_MINUTE + 30 * MILLIS_PER_SECOND, "45 分钟"),
         (59 * MILLIS_PER_SECOND, "现在"),
         (0, "现在"),
@@ -192,7 +202,7 @@ def test_countdown_text(delta: int, expected: str) -> None:
 def test_build_view_texts_and_group_label() -> None:
     view = build_view(_item(deadline_at=_at(2026, 12, 16, 14)), NOW, TZ, LABELS)
     assert view.time_text == "截止 今天 14:00" and view.is_deadline_anchor
-    assert (view.bucket, view.relative_text, view.tone) == (AgendaBucket.TODAY, "4 小时 0 分后", TimeTone.ACCENT)
+    assert (view.bucket, view.relative_text, view.tone) == (AgendaBucket.TODAY, "4 小时后", TimeTone.ACCENT)
     assert view.group_label == "班级群" and not view.is_overdue
     undated = build_view(_item(group_id=UNNAMED_GROUP_ID), NOW, TZ, LABELS)
     assert (undated.time_text, undated.relative_text) == ("无明确时间", "未定")

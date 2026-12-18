@@ -15,6 +15,7 @@ from note_cue.consts.agenda_consts import (
     COUNTDOWN_DAYS_HOURS_TEXT,
     COUNTDOWN_DAYS_TEXT,
     COUNTDOWN_HOURS_MINUTES_TEXT,
+    COUNTDOWN_HOURS_TEXT,
     COUNTDOWN_MINUTES_TEXT,
     COUNTDOWN_NOW_TEXT,
     COUNTDOWN_SUFFIX,
@@ -28,6 +29,7 @@ from note_cue.consts.agenda_consts import (
     OVERDUE_DAYS_TEXT,
     OVERDUE_HOURS_TEXT,
     OVERDUE_JUST_NOW_TEXT,
+    OVERDUE_MINUTES_TEXT,
     PASSED_DAYS_TEXT,
     PASSED_TODAY_TEXT,
     REMAINING_DAYS_TEXT,
@@ -40,7 +42,7 @@ from note_cue.consts.agenda_consts import (
     WEEKDAY_TEXTS,
     YEAR_OMIT_DAYS,
 )
-from note_cue.consts.time_consts import MILLIS_PER_HOUR, MILLIS_PER_MINUTE
+from note_cue.consts.time_consts import MILLIS_PER_MINUTE
 from note_cue.consts.web_consts import DAYS_PER_WEEK, AgendaBucket, TimeTone
 from note_cue.model.orm import NoticeItem
 from note_cue.service.sanitizer import mask_id
@@ -181,19 +183,27 @@ def countdown_text(anchor_at: int, now: int) -> str:
         return COUNTDOWN_DAYS_HOURS_TEXT.format(days=days, hours=hours)
     if days:
         return COUNTDOWN_DAYS_TEXT.format(days=days)
-    if hours:
+    if hours and minutes:
         return COUNTDOWN_HOURS_MINUTES_TEXT.format(hours=hours, minutes=minutes)
+    if hours:
+        return COUNTDOWN_HOURS_TEXT.format(hours=hours)
     return COUNTDOWN_MINUTES_TEXT.format(minutes=minutes)
 
 
 def _past_text(anchor_at: int, now: int, tz: ZoneInfo, *, is_deadline: bool) -> str:
-    days = (to_local(now, tz).date() - to_local(anchor_at, tz).date()).days
-    if days >= 1:
+    # 不足 24 小时按实际时长说（昨天 23:59 截止、现在 00:01 只逾期 2 分钟），满 24 小时才按自然日数
+    elapsed_minutes = (now - anchor_at) // MILLIS_PER_MINUTE
+    hours, minutes = divmod(elapsed_minutes, MINUTES_PER_HOUR)
+    if hours >= HOURS_PER_DAY:
+        days = (to_local(now, tz).date() - to_local(anchor_at, tz).date()).days
         return (OVERDUE_DAYS_TEXT if is_deadline else PASSED_DAYS_TEXT).format(days=days)
     if not is_deadline:
         return PASSED_TODAY_TEXT
-    hours = (now - anchor_at) // MILLIS_PER_HOUR
-    return OVERDUE_HOURS_TEXT.format(hours=hours) if hours >= 1 else OVERDUE_JUST_NOW_TEXT
+    if hours >= 1:
+        return OVERDUE_HOURS_TEXT.format(hours=hours)
+    if minutes >= 1:
+        return OVERDUE_MINUTES_TEXT.format(minutes=minutes)
+    return OVERDUE_JUST_NOW_TEXT
 
 
 def relative_time(anchor_at: int | None, now: int, tz: ZoneInfo, *, is_deadline: bool) -> tuple[str, TimeTone]:
