@@ -1,0 +1,42 @@
+{# 日历页。变量：calendar (CalendarPage)、views（CalendarView 的全部取值）。 #}
+{% extends "base.html" %}
+{% from "_macros.html" import category_pill, time_chip, reschedule_pill, feedback_button, empty_state with context %}
+{% block title %}日历 · note-cue{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/calendar.css">{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div class="page-heading">
+    <h1 class="page-title">{{ calendar.days[0].year }}年{{ calendar.days[0].month }}月</h1>
+    <p class="page-subtitle numeric">{{ calendar.days[0].isoformat() }} 至 {{ calendar.days[-1].isoformat() }}</p>
+  </div>
+  <div class="page-actions">
+    <a class="pk-btn" data-variant="outline" data-size="sm" href="{{ page_url(request, date=calendar.previous_day.isoformat()) }}">上一周</a>
+    <a class="pk-btn" data-variant="outline" data-size="sm" href="{{ page_url(request, date=none) }}">今天</a>
+    <a class="pk-btn" data-variant="outline" data-size="sm" href="{{ page_url(request, date=calendar.next_day.isoformat()) }}">下一周</a>
+  </div>
+</header>
+<section>
+  <h2 class="section-title">这一周</h2>
+  <ul>
+  {% for view in calendar.views %}
+    <li><a class="link" href="/items/{{ view.item.id }}">{{ view.item.title }}</a> <span class="muted numeric">{{ view.time_text }}</span> {{ category_pill(view.item.category) }} {{ reschedule_pill(view.item) }}</li>
+  {% else %}
+    <li>{{ empty_state('这一周没有带时间的事务。') }}</li>
+  {% endfor %}
+  </ul>
+</section>
+<section>
+  <h2 class="section-title">待确认 · {{ calendar.pending | length }}</h2>
+  <ul>
+  {% for view in calendar.pending %}
+    <li>
+      <a class="link" href="/items/{{ view.item.id }}">{{ view.item.title }}</a> <span class="muted numeric">{{ view.time_text }}</span>
+      {{ feedback_button(view.item.id, 'relevant', 'calendar', '确认', 'ghost') }}
+      {{ feedback_button(view.item.id, 'irrelevant', 'calendar', '忽略', 'ghost') }}
+    </li>
+  {% else %}
+    <li>{{ empty_state('没有待确认的事务。') }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endblock %}

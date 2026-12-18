@@ -1,7 +1,9 @@
+{# 设置页。变量：tab (SettingsTab)、tabs、ui (UiPreferences)、layouts、homes、overview、mail_logs、
+   mail_template、is_custom_template、template_error、smtp_securities、notice、limits。 #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% block title %}设置 · note-cue{% endblock %}
-{% block heading %}设置{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css">{% endblock %}
 {% set NOTICES = {
   'saved': ('success', '已保存', '新的设置立即生效，不需要重启。'),
   'invalid': ('destructive', '内容不合法，没有保存', '请检查地址、端口和账号的格式。'),
@@ -41,9 +43,65 @@
   <div class="pk-alert-description">{{ NOTICES[notice][2] }}</div>
 </div>
 {% endif %}
-<p class="muted">这里的设置保存在本机数据库，优先于 .env 里的初始值，保存后立即生效。密钥加密保存，页面上只显示来源，不显示内容。</p>
+{% set TAB_LABELS = {'appearance': '外观', 'llm': '模型', 'mail': '邮件', 'bark': 'Bark'} %}
+<header class="page-header">
+  <div class="page-heading">
+    <h1 class="page-title">设置</h1>
+    <p class="page-subtitle">保存在本机数据库，优先于 .env 里的初始值，保存后立即生效。密钥加密保存，页面上只显示来源，不显示内容。</p>
+  </div>
+</header>
+<nav class="pk-tabs-list" aria-label="设置分类">
+  {% for value in tabs %}<a class="pk-tabs-trigger" href="/settings?tab={{ value }}" data-state="{{ 'active' if tab == value else 'inactive' }}">{{ TAB_LABELS[value] }}</a>{% endfor %}
+</nav>
+{% if tab == 'appearance' %}
+<section class="pk-card">
+  <div class="pk-card-header">
+    <div class="pk-card-title">外观</div>
+    <div class="pk-card-description">板式决定「今天」「收件箱」「全部事务」「已归档」的呈现方式，随时可以切换。</div>
+  </div>
+  <div class="pk-card-content">
+    <form method="post" action="/settings/appearance" class="form-grid" id="appearance-form">
+      {{ csrf_field() }}
+      <fieldset class="form-field">
+        <legend class="pk-label">板式</legend>
+        {% for value in layouts %}
+        <label class="pk-label"><input type="radio" name="layout" value="{{ value }}" {{ 'checked' if ui.layout == value }}> {{ value | layout_label }}</label>
+        {% endfor %}
+      </fieldset>
+      <div class="form-field">
+        <label class="pk-label" for="default_home">默认首页</label>
+        <select class="pk-select" id="default_home" name="default_home">
+          {% for value in homes %}<option value="{{ value }}" {{ 'selected' if ui.default_home == value }}>{{ value | home_label }}</option>{% endfor %}
+        </select>
+      </div>
+      <label class="pk-label"><input class="pk-switch" type="checkbox" name="calendar_show_ignored" {{ 'checked' if ui.is_calendar_showing_ignored }}> 在日历上显示已忽略的事务</label>
+    </form>
+    <div class="form-field">
+      <span class="pk-label">主题</span>
+      <div class="pk-tabs-list" role="radiogroup" aria-label="主题">
+        {% for value, text in [('light', '浅色'), ('dark', '深色'), ('system', '跟随系统')] %}
+        <button type="button" class="pk-tabs-trigger" role="radio" aria-checked="false" data-state="inactive" data-theme-choice="{{ value }}">{{ text }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="form-field">
+      <span class="pk-label">强调色</span>
+      <div class="accent-picker" role="radiogroup" aria-label="强调色">
+        {% for accent in ['neutral', 'blue', 'violet', 'cyan', 'green', 'amber', 'orange', 'rose'] %}
+        <button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent-value="{{ accent }}" title="{{ accent }}"></button>
+        {% endfor %}
+      </div>
+      <p class="form-hint">主题和强调色只影响这个浏览器，选了就生效，不需要保存。</p>
+    </div>
+  </div>
+  <div class="pk-card-footer form-actions">
+    <button type="submit" class="pk-btn" form="appearance-form">保存</button>
+  </div>
+</section>
+{% endif %}
 <div class="split">
   <div class="stack">
+    {% if tab == 'llm' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">模型</div>
@@ -69,7 +127,9 @@
         <form method="post" action="/settings/llm/test">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('zap') }} 测试连接</button></form>
       </div>
     </section>
+    {% endif %}
 
+    {% if tab == 'mail' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">邮件收件</div>
@@ -91,7 +151,9 @@
         <form method="post" action="/settings/mail/test">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('send') }} 发送测试邮件</button></form>
       </div>
     </section>
+    {% endif %}
 
+    {% if tab == 'mail' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">最近的邮件</div>
@@ -116,9 +178,11 @@
         </table>
       </div>
     </section>
+    {% endif %}
   </div>
 
   <div class="stack">
+    {% if tab == 'mail' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">发件服务器</div>
@@ -148,7 +212,9 @@
         <button type="submit" class="pk-btn" form="smtp-form">保存</button>
       </div>
     </section>
+    {% endif %}
 
+    {% if tab == 'bark' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">Bark 推送</div>
@@ -166,7 +232,9 @@
         <form method="post" action="/settings/bark/test">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('bell') }} 发送测试推送</button></form>
       </div>
     </section>
+    {% endif %}
 
+    {% if tab == 'mail' %}
     <section class="pk-card">
       <div class="pk-card-header">
         <div class="pk-card-title">邮件格式</div>
@@ -180,9 +248,11 @@
         <p class="muted">每封邮件同时带 HTML 和纯文本两个版本：邮箱里看到的是 HTML，纯文本版每行一个字段（类型、标题、类别、开始、截止、地点、需要做、紧急度、状态、置信度、事务编号、改期次数、摘要），之后是来源消息与群内讨论，供程序或助手解析。邮件头 X-Note-Cue-Kind 与 X-Note-Cue-Item-Id 可用于过滤。</p>
       </div>
     </section>
+    {% endif %}
   </div>
 </div>
 
+{% if tab == 'mail' %}
 <section class="pk-card" id="mail-template">
   <div class="pk-card-header">
     <div class="pk-card-title">邮件模板 <span class="pk-badge" data-variant="{{ 'default' if is_custom_template else 'secondary' }}">{{ '已自定义' if is_custom_template else '默认' }}</span></div>
@@ -219,4 +289,5 @@ items              事务列表（即时邮件 1 条，每日摘要多条），�
     <form method="post" action="/settings/mail/template/reset">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="ghost">恢复默认</button></form>
   </div>
 </section>
+{% endif %}
 {% endblock %}

@@ -1,0 +1,29 @@
+{# 聚焦板式右栏。变量：rail (RailView)、stats (DashboardStats)。 #}
+{% from "_macros.html" import day_dots with context %}
+<aside class="rail" aria-label="概览">
+  <section>
+    <h2 class="section-title">下一件事</h2>
+    {% if rail.next_view %}
+    <p><a class="link" href="/items/{{ rail.next_view.item.id }}">{{ rail.next_view.item.title }}</a></p>
+    <p class="numeric">{{ rail.next_countdown }}</p>
+    <p class="muted numeric">{{ rail.next_view.time_text }}{% if rail.next_view.item.location %} · {{ rail.next_view.item.location }}{% endif %}</p>
+    {% else %}
+    <p class="muted">接下来没有带时间的事务。</p>
+    {% endif %}
+  </section>
+  <section>
+    <h2 class="section-title">未来 {{ rail.timeline | length }} 天</h2>
+    <ol>
+      {% for cell in rail.timeline %}<li class="numeric">{{ cell.day.day }} {{ day_dots(cell) }}</li>{% endfor %}
+    </ol>
+  </section>
+  <section>
+    <h2 class="section-title">{{ rail.month.title }}</h2>
+    <table>
+      {% for week in rail.month.weeks %}
+      <tr>{% for cell in week %}<td class="numeric{% if not cell.is_current_month %} muted{% endif %}" {% if cell.is_today %}aria-current="date"{% endif %}>{{ cell.day.day }}{{ day_dots(cell) }}</td>{% endfor %}</tr>
+      {% endfor %}
+    </table>
+  </section>
+  <p class="muted numeric">已收消息 {{ '{:,}'.format(stats.message_count) }} · 今日模型调用 {{ '{:,}'.format(stats.usage_today.calls) }} · ${{ '%.4f' % (stats.usage_today.cost_micro_usd / 1000000) }}</p>
+</aside>

@@ -16,6 +16,7 @@ from note_cue.manager.llm_client import JsonCompleter, ReloadingLlmClient
 from note_cue.manager.notifier import BarkNotifier, EmailNotifier, Notifier, QQPrivateNotifier
 from note_cue.manager.secret_box import SecretBox
 from note_cue.service.calendar_service import CalendarService
+from note_cue.service.calendar_view_service import CalendarViewService
 from note_cue.service.classify_service import ClassifyService
 from note_cue.service.dashboard_service import DashboardService
 from note_cue.service.feedback_service import FeedbackService
@@ -50,6 +51,7 @@ class AppContext:
     items: ItemService
     notify: NotifyService
     calendar: CalendarService
+    calendar_view: CalendarViewService
     feedback: FeedbackService
     dashboard: DashboardService
     app_settings: SettingsService
@@ -134,6 +136,7 @@ def build_context(
         items=items,
         notify=notify,
         calendar=CalendarService(session_factory, tz),
+        calendar_view=CalendarViewService(session_factory, tz),
         feedback=FeedbackService(session_factory, tz),
         dashboard=DashboardService(session_factory, tz),
         app_settings=app_settings,

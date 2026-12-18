@@ -1,0 +1,37 @@
+{# 聚焦板式的列表页：今天 / 收件箱 / 全部事务 / 已归档 共用。
+   变量：listing (ListPage)、scope (ListScope)、rail (RailView)、stats (DashboardStats)；
+   收件箱另有 urgency、urgencies；全部事务另有 status、sort、statuses、sorts。 #}
+{% extends "base.html" %}
+{% from "_macros.html" import category_pill, time_chip, reschedule_pill, feedback_button, pager, empty_state with context %}
+{% block title %}{{ scope | scope_label }} · note-cue{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/focus.css">{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div class="page-heading">
+    <h1 class="page-title">{{ scope | scope_label }}</h1>
+    <p class="page-subtitle">共 {{ listing.total }} 条</p>
+  </div>
+</header>
+{% for section in listing.sections %}
+{% if section.views or not listing.is_grouped %}
+<section>
+  {% if section.bucket %}<h2 class="section-title">{{ section.bucket | bucket_label }}</h2>{% endif %}
+  <ul>
+  {% for view in section.views %}
+    <li>
+      <a class="link" href="/items/{{ view.item.id }}">{{ view.item.title }}</a>
+      <span class="muted numeric">{{ view.time_text }} · {{ view.group_label }}</span>
+      {{ time_chip(view) }} {{ category_pill(view.item.category) }} {{ reschedule_pill(view.item) }}
+      {{ feedback_button(view.item.id, 'relevant', scope, '确认', 'ghost') }}
+      {{ feedback_button(view.item.id, 'irrelevant', scope, '忽略', 'ghost') }}
+    </li>
+  {% else %}
+    <li>{{ empty_state('暂无事务。') }}</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endfor %}
+{{ pager(listing) }}
+{% include "lists/_rail.html" %}
+{% endblock %}

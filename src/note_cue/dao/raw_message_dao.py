@@ -3,11 +3,12 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Integer, cast, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from note_cue.consts.message_consts import PENDING_RESULTS
+from note_cue.consts.time_consts import MILLIS_PER_DAY
 from note_cue.dao.errors import wrap_dao_errors
 from note_cue.model.orm import RawMessage
 
@@ -127,3 +128,25 @@ async def mark_processed(session: AsyncSession, ids: Sequence[int], now: int) ->
 async def count_messages(session: AsyncSession) -> int:
     """消息总数。"""
     return int(await session.scalar(select(func.count()).select_from(RawMessage)) or 0)
+
+
+@wrap_dao_errors
+async def count_daily_by_group(session: AsyncSession, since: int) -> dict[int, dict[int, int]]:
+    """``since`` 之后每个群每天收到的消息数。
+
+    Args:
+        since: 起点，通常是某天的本地零点；第 0 天即从它开始的 24 小时。
+
+    Returns:
+        群号 → {第几天: 消息数}，没有消息的日子不在内。
+    """
+    day_index = cast((RawMessage.sent_at - since) / MILLIS_PER_DAY, Integer)
+    statement = (
+        select(RawMessage.group_id, day_index, func.count())
+        .where(RawMessage.sent_at >= since)
+        .group_by(RawMessage.group_id, day_index)
+    )
+    counts: dict[int, dict[int, int]] = {}
+    for group_id, day, count in await session.execute(statement):
+        counts.setdefault(group_id, {})[int(day)] = int(count)
+    return counts

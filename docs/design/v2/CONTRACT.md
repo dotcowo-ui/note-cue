@@ -1,0 +1,78 @@
+# 看板 v2 开发契约
+
+设计稿在本目录（`1-today-focus.png` … `6-groups.png`）。图里的日期和个别错字是生成模型随手填的，只看布局和风格；文案以代码里的正确中文为准。
+
+## 硬约束
+
+1. **CSP**：`style-src 'self'; script-src 'self'`。页面里不能有 `<style>`、`style=` 属性、内联 `<script>`、`on*=` 事件属性、任何第三方资源。需要按数据定位或定高的地方（日历块、柱状图）只能用预定义的 CSS class（如 `.bar-h-0` … `.bar-h-10`），进度条用 `<progress>`。`tests/test_web.py::test_pages_follow_strict_csp` 会检查。
+2. **无 JS 可用**：所有功能靠链接和表单就能完成；JS 只做增强（键盘、聚焦、主题切换）。
+3. **分层**：`api/`（路由）→ `service/` → `dao/`，方向不能反。SQL 一律参数化。
+4. **颜色**：只用 ProtoKit token（`static/protokit/`，不要改）和 `static/css/app-tokens.css` 里的变量，不写死颜色。明暗两套主题都要好看。
+5. **转义**：模板自动转义，不用 `|safe`。群号、QQ 号只显示尾号（`| mask_id`）。
+6. **跳转**：反馈后的去向只能是 `ReturnTo` 枚举值；不要把用户输入拼进跳转地址。
+7. **代码规约**：不写魔法值（提成常量）；公开函数写 docstring；不吞异常；测试里不写像密钥的字面量（运行时用 `secrets` 生成）。
+8. 板式（聚焦 / 分诊）与主题（浅 / 深）互相独立：每种板式都要在两种主题下检查。
+
+## 路由与模板
+
+| 路由 | 模板 | 主要变量 |
+|---|---|---|
+| `/today` `/inbox` `/items` `/archive` | 聚焦板式 `lists/focus.html`；分诊板式 `lists/triage.html` | `listing` `scope`；聚焦另有 `rail` `stats`；分诊另有 `detail`；收件箱有 `urgency` `urgencies`；全部事务有 `status` `sort` `statuses` `sorts` |
+| `/items/{id}` | `item_detail.html`（内容在 `_item_detail.html`） | `detail` |
+| `/calendar?view=&date=` | `calendar.html` | `calendar` `views` |
+| `/search?q=` | `search.html` | `listing` `keyword` |
+| `/groups` | `groups.html` | `groups`（`GroupView` 列表）`tiers` |
+| `/settings?tab=` | `settings.html` | `tab` `tabs` `ui` `layouts` `homes` 及原有变量 |
+| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`） |
+| `POST /settings/appearance` | — | 表单字段 `layout`、`default_home`、`calendar_show_ignored` |
+
+每个页面都有 `ui`（`UiPreferences`）、`nav_counts`、`nav`、`onebot_connected`、`request`。分诊板式用 `?item=<id>` 指定右栏展开哪条，缺省是列表第一条。
+
+## 数据结构
+
+都在 `src/note_cue/service/` 下，字段含义见各自的 docstring：
+
+- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
+- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
+- `calendar_view_service.py`：`CalendarPage`（`view` `today` `days` `views` `pending` `previous_day` `next_day`）。
+- `model/orm.py::NoticeItem` 新增 `previous_start_at`、`previous_deadline_at`（最近一次改期前的时间，可空；旧数据为空，此时只显示「改期 N」）。
+
+「已逾期」分组里的事务状态是 `expired`（自动过期且从未有过反馈），`view.is_overdue` 为真；对它点「忽略」会变成 `ignored` 并从分组里消失。
+
+## 模板工具
+
+- `_macros.html`（导入要 `with context`）：`csrf_field` `category_pill` `time_chip` `reschedule_pill` `reschedule_compare` `urgency_mark` `feedback_button` `day_dots` `pager` `empty_state`。
+- `_icons.html`：`icon(name)`、`badge(value)`。可用图标名见文件里的 `ICON_PATHS`。
+- 过滤器：`label` `kind_label` `sort_label` `bucket_label` `scope_label` `layout_label` `home_label` `badge_variant` `mask_id` `mask_email` `display_time`（`2026-12-18 14:00`）`moment`（`今天 14:00` / `12月18日 14:00`）`clock`（`14:00`）`short_time`（`12-18 14:00`）`input_time`。
+- 全局函数：`page_url(request, key=value, …)` 返回当前地址并替换查询参数（值为 `none` 表示去掉），`csrf_token(request)`。
+- `base.html` 的块：`title` `styles` `scripts` `content` `content_class`（填 ` content-fill` 让内容区铺满整屏、自己管滚动）。
+
+## 样式
+
+- `css/app-tokens.css`：带 `data-category="meeting|deadline|exam|activity|schedule_change|notice|other"` 的元素可用 `var(--cat-color)` `var(--cat-bg)`；带 `data-tone="danger|accent|info|muted"` 的可用 `var(--tone-color)` `var(--tone-bg)`；另有 `--primary-soft` `--primary-softer` `--sidebar-width` `--rail-width`。
+- `css/shell.css`：外壳（侧边栏、`.content`、`.kbd`、`.icon-btn`）。
+- `css/components.css`：`.page-header` `.page-title` `.page-subtitle` `.page-actions` `.section-title` `.pill` `.chip` `.dot` `.day-dots` `.urgency-mark` `.reschedule-compare` `.bars` `.bar-h-N` `.empty-state` `.pager` `.split` `.stack` `.field-list` `.source-list` `.form-grid` `.form-field` `.form-actions` 等。
+- `<html>` 上有 `data-layout="focus|triage"`、`data-theme="light|dark"`、`data-theme-pref="light|dark|system"`、`data-accent`。
+
+## 文件归属
+
+每个会话只改自己名下的文件，其余只读。需要改别人的或共用的文件，用 `ask` 找协调者。
+
+| 会话 | 文件 |
+|---|---|
+| F 地基收尾 | `tests/test_web.py` `tests/test_settings.py` `tests/test_agenda.py` `tests/test_board_web.py` `src/note_cue/tools/seed_demo.py`，以及共用后端与外壳（`consts/` `dao/` `service/agenda.py` `service/dashboard_service.py` `service/settings_service.py` `api/render.py` `api/item_routes.py` `api/dashboard_routes.py` `api/deps.py` `templates/base.html` `_macros.html` `_icons.html` `css/app-tokens.css` `css/shell.css` `css/components.css` `app.js` `theme-init.js`） |
+| A 聚焦列表 | `templates/lists/focus.html` `lists/_rail.html` `search.html` `css/focus.css` `tests/test_focus_pages.py` |
+| B 分诊板式 | `templates/lists/triage.html` `lists/_triage_pane.html` `css/triage.css` `js/triage.js` `tests/test_triage_pages.py` |
+| C 日历 | `service/calendar_view_service.py` `api/calendar_page_routes.py` `templates/calendar.html` `css/calendar.css` `js/calendar.js` `tests/test_calendar_page.py` |
+| D 详情 / 设置 / 群分级 | `templates/_item_detail.html` `item_detail.html` `settings.html` `groups.html` `login.html` `qq.html` `error.html` `css/detail.css` `css/settings.css` `css/groups.css` `js/appearance.js` `tests/test_detail_settings_pages.py` |
+
+`_item_detail.html` 由 D 负责，B 的右栏直接 `include` 它（已传入 `detail` 和 `return_to`），B 只管右栏的容器、滚动和底部操作条的位置。
+
+## 环境
+
+```bash
+/Users/xiaoc/miniconda3/bin/python3.12 -m venv .venv
+.venv/bin/pip install -q -r requirements.lock -r requirements-dev.lock && .venv/bin/pip install -q --no-deps -e .
+.venv/bin/pytest -q
+.venv/bin/ruff check src tests migrations && .venv/bin/ruff format --check src tests migrations
+```

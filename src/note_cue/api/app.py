@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
-from note_cue.api import calendar_routes, dashboard_routes, health_routes
+from note_cue.api import calendar_page_routes, calendar_routes, dashboard_routes, health_routes, item_routes
 from note_cue.api.deps import STATIC_DIR, build_templates
 from note_cue.api.security import CsrfError, LoginRequiredError, csrf_token
 from note_cue.app_context import AppContext, MissingConfigError
@@ -88,4 +88,6 @@ def create_app(context: AppContext) -> FastAPI:
     app.include_router(health_routes.router)
     app.include_router(calendar_routes.router)
     app.include_router(dashboard_routes.router)
+    app.include_router(item_routes.router)
+    app.include_router(calendar_page_routes.router)
     return app

@@ -1,4 +1,5 @@
-// note-cue 看板的少量交互：明暗 / 强调色切换、顶部进度条、下拉框自动提交、QQ 接入页状态轮询。
+// note-cue 看板外壳的少量交互：明暗 / 强调色切换、搜索快捷键、顶部进度条、下拉框自动提交、QQ 接入页状态轮询。
+// 页面自己的脚本放在 js/ 下，由各页面模板的 scripts 块引入。
 // 行为照 ProtoKit 的 ThemeToggle、AccentPicker、TopProgress 组件实现。
 (function () {
   "use strict";
@@ -49,18 +50,60 @@
     });
   }
 
+  var systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function resolveTheme(preference) {
+    if (preference === "system") {
+      return systemDark.matches ? "dark" : "light";
+    }
+    return preference;
+  }
+
+  // 设置页的主题三选一（浅色 / 深色 / 跟随系统）：标出当前偏好
+  function markThemeChoices() {
+    var preference = root.getAttribute("data-theme-pref");
+    document.querySelectorAll("[data-theme-choice]").forEach(function (choice) {
+      var isActive = choice.getAttribute("data-theme-choice") === preference;
+      choice.setAttribute("aria-checked", isActive ? "true" : "false");
+      choice.setAttribute("data-state", isActive ? "active" : "inactive");
+    });
+  }
+
+  function setThemePreference(preference, button) {
+    var change = function () {
+      root.setAttribute("data-theme-pref", preference);
+      root.setAttribute("data-theme", resolveTheme(preference));
+    };
+    if (button) {
+      applyWithReveal(change, button);
+    } else {
+      applyWithCrossfade(change);
+    }
+    remember(THEME_KEY, preference);
+    markThemeChoices();
+  }
+
   function initThemeToggle() {
     var button = document.getElementById("theme-toggle");
-    if (!button) {
-      return;
+    if (button) {
+      button.addEventListener("click", function () {
+        setThemePreference(root.getAttribute("data-theme") === "dark" ? "light" : "dark", button);
+      });
     }
-    button.addEventListener("click", function () {
-      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      applyWithReveal(function () {
-        root.setAttribute("data-theme", next);
-      }, button);
-      remember(THEME_KEY, next);
+    document.querySelectorAll("[data-theme-choice]").forEach(function (choice) {
+      choice.addEventListener("click", function () {
+        setThemePreference(choice.getAttribute("data-theme-choice"), choice);
+      });
     });
+    // 跟随系统时，系统切换明暗后页面跟着变
+    systemDark.addEventListener("change", function () {
+      if (root.getAttribute("data-theme-pref") === "system") {
+        applyWithCrossfade(function () {
+          root.setAttribute("data-theme", resolveTheme("system"));
+        });
+      }
+    });
+    markThemeChoices();
   }
 
   function initAccentPicker() {
@@ -185,8 +228,25 @@
     window.setTimeout(poll, intervalMillis);
   }
 
+  // ⌘K / Ctrl+K 聚焦侧边栏的搜索框
+  function initSearchShortcut() {
+    var input = document.getElementById("global-search");
+    if (!input) {
+      return;
+    }
+    document.addEventListener("keydown", function (event) {
+      var isShortcut = (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k";
+      if (isShortcut) {
+        event.preventDefault();
+        input.focus();
+        input.select();
+      }
+    });
+  }
+
   initThemeToggle();
   initAccentPicker();
+  initSearchShortcut();
   initTopProgress();
   initAutoSubmit();
   initQqPolling();

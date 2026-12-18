@@ -1,0 +1,60 @@
+/* 应用层 token：在 ProtoKit 之上加暖底色、分类色、时间语气色。
+   页面样式只引用这里和 ProtoKit 的变量，不写死颜色。protokit/ 目录不改。 */
+
+/* 浅色主题换成带一点暖调的底色（设计稿的 off-white）。theme-init.js 总会把 data-theme 设成 light 或 dark。 */
+[data-theme="light"] {
+  --background: oklch(0.985 0.004 95);
+  --surface: oklch(0.972 0.005 95);
+  --card: oklch(0.998 0.002 95);
+  --muted: oklch(0.955 0.005 95);
+  --secondary: oklch(0.955 0.005 95);
+  --accent: oklch(0.945 0.006 95);
+  --border: oklch(0.915 0.006 95);
+  --input: oklch(0.9 0.006 95);
+}
+
+:root {
+  /* 分类色的明度与彩度锚点；色相由 data-category 给出 */
+  --cat-l: 0.5;
+  --cat-c: 0.16;
+  --cat-bg-l: 0.95;
+  --cat-bg-c: 0.035;
+  --cat-h: 0;
+  /* 主色的浅底，用于当前导航项、选中行、今天 */
+  --primary-soft: color-mix(in oklab, var(--primary) 12%, var(--background));
+  --primary-softer: color-mix(in oklab, var(--primary) 6%, var(--background));
+  /* 版心与栏宽 */
+  --sidebar-width: 220px;
+  --rail-width: 300px;
+  --content-padding: var(--space-6);
+}
+[data-theme="dark"] {
+  --cat-l: 0.8;
+  --cat-c: 0.12;
+  --cat-bg-l: 0.3;
+  --cat-bg-c: 0.055;
+  --primary-soft: color-mix(in oklab, var(--primary) 22%, var(--background));
+  --primary-softer: color-mix(in oklab, var(--primary) 11%, var(--background));
+}
+
+/* 任何带 data-category 的元素都能用 --cat-color / --cat-bg（胶囊、圆点、日历块、左侧色条） */
+[data-category] {
+  --cat-color: oklch(var(--cat-l) var(--cat-c) var(--cat-h));
+  --cat-bg: oklch(var(--cat-bg-l) var(--cat-bg-c) var(--cat-h));
+}
+[data-category="deadline"] { --cat-h: 25; }
+[data-category="meeting"] { --cat-h: 252; }
+[data-category="exam"] { --cat-h: 300; }
+[data-category="activity"] { --cat-h: 152; }
+[data-category="schedule_change"] { --cat-h: 75; }
+[data-category="notice"] { --cat-h: 215; }
+[data-category="other"] { --cat-c: 0; --cat-bg-c: 0; }
+
+/* 时间语气：逾期、今天明天、更远、没有时间 */
+[data-tone] {
+  --tone-color: var(--muted-foreground);
+  --tone-bg: color-mix(in oklab, var(--tone-color) 13%, var(--background));
+}
+[data-tone="danger"] { --tone-color: var(--destructive); }
+[data-tone="accent"] { --tone-color: var(--primary); }
+[data-tone="info"] { --tone-color: var(--info); }

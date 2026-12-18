@@ -103,6 +103,9 @@ class NoticeItem(Base):
     """首个来源的脱敏文本，供看板展示与反馈 few-shot 使用。"""
     group_id: Mapped[int] = mapped_column(BigInteger)
     reschedule_count: Mapped[int] = mapped_column(Integer, default=0)
+    previous_start_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    previous_deadline_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    """最近一次改期之前的开始 / 截止时间，看板与日历用来显示「原定时间」。没改过期则为空。"""
     gmt_create: Mapped[int] = mapped_column(BigInteger)
     gmt_modified: Mapped[int] = mapped_column(BigInteger)
 

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -11,7 +11,7 @@ from note_cue.consts.item_consts import ACTIVE_STATUSES, ItemStatus
 from note_cue.consts.message_consts import PrefilterResult
 from note_cue.consts.web_consts import ItemSortField
 from note_cue.dao.errors import wrap_dao_errors
-from note_cue.model.orm import ItemSource, NoticeItem, RawMessage
+from note_cue.model.orm import Feedback, ItemSource, NoticeItem, RawMessage
 
 SORT_COLUMNS = {
     ItemSortField.CREATED: NoticeItem.gmt_create.desc(),
@@ -24,7 +24,8 @@ SORT_COLUMNS = {
 class ItemQuery:
     """事务列表查询条件（Query 对象）。分页参数由 Web 层校验上限。"""
 
-    status: ItemStatus | None
+    statuses: tuple[ItemStatus, ...]
+    """只看这些状态；空元组表示不限。"""
     sort: ItemSortField
     page: int
     page_size: int
@@ -131,8 +132,8 @@ async def list_merge_candidates(session: AsyncSession, created_after: int) -> li
 
 def _filtered(query: ItemQuery) -> Select[tuple[NoticeItem]]:
     statement = select(NoticeItem)
-    if query.status is not None:
-        statement = statement.where(NoticeItem.status == query.status)
+    if query.statuses:
+        statement = statement.where(NoticeItem.status.in_(query.statuses))
     return statement
 
 
@@ -231,3 +232,72 @@ async def list_source_texts(session: AsyncSession, item_id: int) -> list[str]:
         .order_by(RawMessage.sent_at)
     )
     return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def list_active(session: AsyncSession, limit: int) -> list[NoticeItem]:
+    """列出活跃（待确认、已确认）事务，新的在前。"""
+    statement = select(NoticeItem).where(NoticeItem.status.in_(ACTIVE_STATUSES)).order_by(NoticeItem.id.desc())
+    return list(await session.scalars(statement.limit(limit)))
+
+
+@wrap_dao_errors
+async def list_recent_expired_unhandled(session: AsyncSession, time_after: int, limit: int) -> list[NoticeItem]:
+    """列出自动过期、且从未收到过人工反馈的事务：开始或截止时间不早于 ``time_after``。
+
+    这些是「时间到了但你一直没处理」的事务，看板把它们显示为已逾期。
+    """
+    has_feedback = exists().where(Feedback.item_id == NoticeItem.id)
+    statement = (
+        select(NoticeItem)
+        .where(
+            NoticeItem.status == ItemStatus.EXPIRED,
+            or_(NoticeItem.start_at >= time_after, NoticeItem.deadline_at >= time_after),
+            ~has_feedback,
+        )
+        .order_by(NoticeItem.id.desc())
+        .limit(limit)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def search_page(session: AsyncSession, keyword: str, page: int, page_size: int) -> tuple[list[NoticeItem], int]:
+    """按标题或摘要包含关键词分页搜索，新的在前。
+
+    关键词作为绑定参数传入，其中的 ``%`` ``_`` 由 SQLAlchemy 转义，只按字面匹配。
+
+    Returns:
+        (当前页事务, 符合条件的总数)。
+    """
+    matched = or_(
+        NoticeItem.title.contains(keyword, autoescape=True),
+        NoticeItem.summary.contains(keyword, autoescape=True),
+    )
+    base = select(NoticeItem).where(matched)
+    total = int(await session.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    statement = base.order_by(NoticeItem.id.desc()).offset((page - 1) * page_size).limit(page_size)
+    return list(await session.scalars(statement)), total
+
+
+@wrap_dao_errors
+async def list_timed_between(
+    session: AsyncSession, range_start: int, range_end: int, statuses: Sequence[str], limit: int
+) -> list[NoticeItem]:
+    """列出开始、截止或改期前的原定时间落在 [range_start, range_end) 内的事务（日历页用）。"""
+    last = range_end - 1
+    in_range = or_(
+        NoticeItem.start_at.between(range_start, last),
+        NoticeItem.deadline_at.between(range_start, last),
+        NoticeItem.previous_start_at.between(range_start, last),
+        NoticeItem.previous_deadline_at.between(range_start, last),
+    )
+    statement = select(NoticeItem).where(NoticeItem.status.in_(statuses), in_range).order_by(NoticeItem.id).limit(limit)
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def count_by_group(session: AsyncSession) -> dict[int, int]:
+    """每个群整理出的事务数（按事务的首个来源群计）。"""
+    rows = await session.execute(select(NoticeItem.group_id, func.count()).group_by(NoticeItem.group_id))
+    return {group_id: count for group_id, count in rows}

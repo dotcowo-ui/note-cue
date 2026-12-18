@@ -1,6 +1,7 @@
+{# 群分级页。变量：groups（GroupView 列表）、tiers（GroupTier 的全部取值）。 #}
 {% extends "base.html" %}
 {% block title %}群分级 · note-cue{% endblock %}
-{% block heading %}群分级{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/groups.css">{% endblock %}
 {% block content %}
 <section class="pk-card">
   <div class="pk-card-header">
@@ -9,13 +10,16 @@
   </div>
   <div class="pk-card-content table-wrap">
     <table class="pk-table">
-      <thead><tr><th>群号</th><th>群名</th><th>备注</th><th>分级</th></tr></thead>
+      <thead><tr><th>群号</th><th>群名</th><th>备注</th><th>近 7 天消息</th><th>生成事务</th><th>分级</th></tr></thead>
       <tbody>
-      {% for group in groups %}
+      {% for row in groups %}
+        {% set group = row.group %}
         <tr>
           <td class="mono">{{ group.group_id | mask_id }}</td>
           <td>{{ group.name or '—' }}</td>
           <td>{{ group.note or '—' }}</td>
+          <td class="numeric"><span class="bars" aria-hidden="true">{% for level in row.bar_levels %}<i class="bar-h-{{ level }}"></i>{% endfor %}</span> {{ row.message_total }}</td>
+          <td class="numeric">{{ row.item_count }}</td>
           <td>
             <form method="post" action="/groups/{{ group.group_id }}/tier" class="inline-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
@@ -28,7 +32,7 @@
           </td>
         </tr>
       {% else %}
-        <tr><td colspan="4" class="empty">尚未同步到群列表。连接 QQ 后会自动同步。</td></tr>
+        <tr><td colspan="6" class="empty">尚未同步到群列表。连接 QQ 后会自动同步。</td></tr>
       {% endfor %}
       </tbody>
     </table>

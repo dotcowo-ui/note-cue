@@ -1,4 +1,4 @@
-"""看板页面：登录、事务列表、详情与反馈、群分级管理、运行设置、QQ 接入。全部页面服务端渲染。"""
+"""看板页面：登录、群分级管理、运行设置、QQ 接入。事务相关页面在 ``item_routes``。全部页面服务端渲染。"""
 
 from typing import Annotated
 
@@ -9,11 +9,19 @@ from pydantic import ValidationError
 from note_cue.api.deps import get_context
 from note_cue.api.forms import (
     BarkSettingsForm,
-    CorrectionForm,
     LlmSettingsForm,
     MailSettingsForm,
     SecretTokenForm,
     SmtpSettingsForm,
+)
+from note_cue.api.render import (
+    HTTP_BAD_REQUEST,
+    HTTP_NOT_FOUND,
+    HTTP_TOO_MANY_REQUESTS,
+    HTTP_UNAUTHORIZED,
+    CsrfField,
+    redirect,
+    render_page,
 )
 from note_cue.api.security import (
     CooldownLimiter,
@@ -24,7 +32,6 @@ from note_cue.api.security import (
     verify_csrf,
 )
 from note_cue.consts.group_consts import GroupTier
-from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus
 from note_cue.consts.llbot_consts import MAX_AUTH_TOKEN_LENGTH, MAX_QUICK_LOGIN_ACCOUNTS, QQ_STATUS_POLL_SECONDS
 from note_cue.consts.notify_consts import NotifyChannel, SmtpSecurity
 from note_cue.consts.setting_consts import (
@@ -38,29 +45,27 @@ from note_cue.consts.setting_consts import (
 from note_cue.consts.web_consts import (
     CHECKBOX_ON,
     CSP_HEADER,
-    CSRF_FORM_FIELD,
-    DEFAULT_PAGE_SIZE,
     MAIL_PREVIEW_CSP,
-    MAX_PAGE_NUMBER,
-    MAX_PAGE_SIZE,
     MAX_PASSWORD_LENGTH,
     TEST_ACTION_COOLDOWN_SECONDS,
-    ItemSortField,
+    HomePage,
     NavKey,
     QqNotice,
     SettingsNotice,
+    SettingsTab,
+    UiLayout,
 )
-from note_cue.dao.item_dao import ItemQuery
 from note_cue.manager.llbot_client import LlbotError
 from note_cue.model.schemas import MAX_GROUP_ID, MIN_GROUP_ID
 from note_cue.service.classify_service import LlmCheckResult
-from note_cue.service.errors import InvalidInputError, ItemNotFoundError
+from note_cue.service.errors import InvalidInputError
 from note_cue.service.mail_template_service import (
     MailTemplateError,
     default_template,
     normalize_template,
     render_template,
 )
+from note_cue.service.settings_service import UiPreferences
 
 router = APIRouter()
 protected = APIRouter(dependencies=[Depends(require_login)])
@@ -76,29 +81,13 @@ LLM_CHECK_NOTICES = {
     LlmCheckResult.FAILED: SettingsNotice.LLM_TEST_FAILED,
 }
 
-HTTP_SEE_OTHER = 303
-HTTP_BAD_REQUEST = 400
-HTTP_UNAUTHORIZED = 401
-HTTP_NOT_FOUND = 404
-HTTP_TOO_MANY_REQUESTS = 429
-MAX_ITEM_ID = 2**31 - 1
 UNKNOWN_CLIENT = "unknown"
-CsrfField = Annotated[str, Form(alias=CSRF_FORM_FIELD, max_length=MAX_PASSWORD_LENGTH)]
-
-
-def _render(request: Request, name: str, context: dict | None = None, status_code: int = 200) -> HTMLResponse:
-    values = {"onebot_connected": get_context(request).sync.is_connected, **(context or {})}
-    return request.app.state.templates.TemplateResponse(request, name, values, status_code=status_code)
-
-
-def _redirect(url: str) -> RedirectResponse:
-    return RedirectResponse(url, status_code=HTTP_SEE_OTHER)
 
 
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request) -> HTMLResponse:
     """登录页。"""
-    return _render(request, "login.html")
+    return await render_page(request, "login.html")
 
 
 @router.post("/login", response_class=HTMLResponse)
@@ -111,14 +100,14 @@ async def login(
     verify_csrf(request, csrf)
     client = request.client.host if request.client else UNKNOWN_CLIENT
     if login_limiter.is_locked(client):
-        return _render(request, "login.html", {"error": "失败次数过多，请稍后再试"}, HTTP_TOO_MANY_REQUESTS)
+        return await render_page(request, "login.html", {"error": "失败次数过多，请稍后再试"}, HTTP_TOO_MANY_REQUESTS)
     expected = get_context(request).settings.dashboard_password.get_secret_value()
     if not secret_equals(password, expected):
         login_limiter.record_failure(client)
-        return _render(request, "login.html", {"error": "口令错误"}, HTTP_UNAUTHORIZED)
+        return await render_page(request, "login.html", {"error": "口令错误"}, HTTP_UNAUTHORIZED)
     login_limiter.reset(client)
     start_session(request)
-    return _redirect("/")
+    return redirect("/")
 
 
 @protected.post("/logout")
@@ -126,90 +115,14 @@ async def logout(request: Request, csrf: CsrfField) -> RedirectResponse:
     """退出登录。"""
     verify_csrf(request, csrf)
     request.session.clear()
-    return _redirect("/login")
-
-
-@protected.get("/", response_class=HTMLResponse)
-async def item_list(
-    request: Request,
-    status: Annotated[ItemStatus | None, Query()] = None,
-    sort: Annotated[ItemSortField, Query()] = ItemSortField.CREATED,
-    page: Annotated[int, Query(ge=1, le=MAX_PAGE_NUMBER)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
-) -> HTMLResponse:
-    """事务列表，支持按状态筛选、白名单字段排序与分页。"""
-    context = get_context(request)
-    items, total = await context.dashboard.list_items(ItemQuery(status, sort, page, page_size))
-    page_count = max(1, (total + page_size - 1) // page_size)
-    return _render(
-        request,
-        "items.html",
-        {
-            "items": items,
-            "total": total,
-            "page": page,
-            "page_count": page_count,
-            "page_size": page_size,
-            "status": status,
-            "sort": sort,
-            "statuses": list(ItemStatus),
-            "sorts": list(ItemSortField),
-            "stats": await context.dashboard.stats(),
-            "nav": NavKey.ITEMS,
-        },
-    )
-
-
-@protected.get("/items/{item_id}", response_class=HTMLResponse)
-async def item_detail(request: Request, item_id: Annotated[int, Path(ge=1, le=MAX_ITEM_ID)]) -> HTMLResponse:
-    """事务详情：字段、来源消息溯源、反馈表单、推送记录。"""
-    try:
-        detail = await get_context(request).dashboard.item_detail(item_id)
-    except ItemNotFoundError:
-        return _render(request, "error.html", {"message": "事务不存在"}, HTTP_NOT_FOUND)
-    return _render(request, "item_detail.html", {"detail": detail, "item": detail.item, "nav": NavKey.ITEMS})
-
-
-@protected.post("/items/{item_id}/feedback")
-async def submit_feedback(
-    request: Request,
-    item_id: Annotated[int, Path(ge=1, le=MAX_ITEM_ID)],
-    csrf: CsrfField,
-    verdict: Annotated[FeedbackVerdict, Form()],
-    title: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)] = "",
-    start_time: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)] = "",
-    deadline: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)] = "",
-    location: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)] = "",
-    action_required: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)] = "",
-) -> Response:
-    """提交反馈：相关 / 无关 / 纠正字段。"""
-    verify_csrf(request, csrf)
-    context = get_context(request)
-    correction = None
-    if verdict == FeedbackVerdict.CORRECTED:
-        try:
-            form = CorrectionForm(
-                title=title,
-                start_time=start_time,
-                deadline=deadline,
-                location=location,
-                action_required=action_required,
-            )
-        except ValidationError:
-            return _render(request, "error.html", {"message": "纠正内容不合法"}, HTTP_BAD_REQUEST)
-        correction = form.to_correction(context.settings.tz)
-    try:
-        await context.feedback.submit(item_id, verdict, correction)
-    except ItemNotFoundError:
-        return _render(request, "error.html", {"message": "事务不存在"}, HTTP_NOT_FOUND)
-    return _redirect(f"/items/{item_id}")
+    return redirect("/login")
 
 
 @protected.get("/groups", response_class=HTMLResponse)
 async def group_list(request: Request) -> HTMLResponse:
     """群分级管理页。"""
     groups = await get_context(request).dashboard.list_groups()
-    return _render(request, "groups.html", {"groups": groups, "tiers": list(GroupTier), "nav": NavKey.GROUPS})
+    return await render_page(request, "groups.html", {"groups": groups, "tiers": list(GroupTier), "nav": NavKey.GROUPS})
 
 
 @protected.post("/groups/{group_id}/tier")
@@ -224,29 +137,34 @@ async def update_group_tier(
     try:
         await get_context(request).dashboard.update_group_tier(group_id, tier)
     except InvalidInputError:
-        return _render(request, "error.html", {"message": "群不存在"}, HTTP_NOT_FOUND)
-    return _redirect("/groups")
+        return await render_page(request, "error.html", {"message": "群不存在"}, HTTP_NOT_FOUND)
+    return redirect("/groups")
 
 
-def _settings_redirect(notice: SettingsNotice) -> RedirectResponse:
-    return _redirect(f"/settings?notice={notice.value}")
+def _settings_redirect(notice: SettingsNotice, tab: SettingsTab) -> RedirectResponse:
+    return redirect(f"/settings?tab={tab.value}&notice={notice.value}")
 
 
 @protected.get("/settings", response_class=HTMLResponse)
-async def settings_page(request: Request, notice: Annotated[SettingsNotice | None, Query()] = None) -> HTMLResponse:
-    """设置页：模型、邮件、Bark 的参数，以及最近的邮件发送记录。密钥只显示来源，不回显内容。"""
-    return await _render_settings(request, notice)
+async def settings_page(
+    request: Request,
+    tab: Annotated[SettingsTab, Query()] = SettingsTab.APPEARANCE,
+    notice: Annotated[SettingsNotice | None, Query()] = None,
+) -> HTMLResponse:
+    """设置页：外观、模型、邮件、Bark 四个标签。密钥只显示来源，不回显内容。"""
+    return await _render_settings(request, tab, notice)
 
 
 async def _render_settings(
     request: Request,
+    tab: SettingsTab,
     notice: SettingsNotice | None,
     template_draft: str | None = None,
     template_error: str = "",
 ) -> HTMLResponse:
     context = get_context(request)
     saved_template = await context.app_settings.get_mail_template()
-    return _render(
+    return await render_page(
         request,
         "settings.html",
         {
@@ -257,6 +175,10 @@ async def _render_settings(
             "mail_logs": await context.app_settings.list_recent_mail_logs(),
             "smtp_securities": list(SmtpSecurity),
             "notice": notice,
+            "tab": tab,
+            "tabs": list(SettingsTab),
+            "layouts": list(UiLayout),
+            "homes": list(HomePage),
             "limits": {
                 "email": MAX_EMAIL_LENGTH,
                 "url": MAX_URL_LENGTH,
@@ -272,6 +194,21 @@ async def _render_settings(
 
 CheckboxField = Annotated[str, Form(max_length=CHECKBOX_LENGTH)]
 SecretField = Annotated[str, Form(max_length=MAX_SECRET_LENGTH)]
+
+
+@protected.post("/settings/appearance")
+async def update_appearance(
+    request: Request,
+    csrf: CsrfField,
+    layout: Annotated[UiLayout, Form()],
+    default_home: Annotated[HomePage, Form()],
+    calendar_show_ignored: CheckboxField = "",
+) -> RedirectResponse:
+    """保存外观偏好：板式、默认首页、日历是否显示已忽略的事务。主题与强调色存在浏览器本地，不经过这里。"""
+    verify_csrf(request, csrf)
+    preferences = UiPreferences(layout, default_home, calendar_show_ignored == CHECKBOX_ON)
+    await get_context(request).app_settings.update_ui_preferences(preferences)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.APPEARANCE)
 
 
 @protected.post("/settings/llm")
@@ -295,9 +232,9 @@ async def update_llm_settings(
             should_clear_api_key=clear_api_key == CHECKBOX_ON,
         )
     except ValidationError:
-        return _settings_redirect(SettingsNotice.INVALID)
+        return _settings_redirect(SettingsNotice.INVALID, SettingsTab.LLM)
     await get_context(request).app_settings.update_llm_settings(form.to_update())
-    return _settings_redirect(SettingsNotice.SAVED)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.LLM)
 
 
 @protected.post("/settings/llm/test")
@@ -305,9 +242,9 @@ async def test_llm(request: Request, csrf: CsrfField) -> RedirectResponse:
     """用当前设置发一个极短的模型请求；有冷却时间。"""
     verify_csrf(request, csrf)
     if not test_llm_limiter.try_acquire():
-        return _settings_redirect(SettingsNotice.COOLDOWN)
+        return _settings_redirect(SettingsNotice.COOLDOWN, SettingsTab.LLM)
     result = await get_context(request).classify.check_connection()
-    return _settings_redirect(LLM_CHECK_NOTICES[result])
+    return _settings_redirect(LLM_CHECK_NOTICES[result], SettingsTab.LLM)
 
 
 @protected.post("/settings/mail")
@@ -322,9 +259,9 @@ async def update_mail_settings(
     try:
         form = MailSettingsForm(mail_to=mail_to, is_enabled=enabled == CHECKBOX_ON)
     except ValidationError:
-        return _settings_redirect(SettingsNotice.INVALID)
+        return _settings_redirect(SettingsNotice.INVALID, SettingsTab.MAIL)
     await get_context(request).app_settings.update_mail_settings(form.mail_to, form.is_enabled)
-    return _settings_redirect(SettingsNotice.SAVED)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.MAIL)
 
 
 @protected.post("/settings/smtp")
@@ -350,9 +287,9 @@ async def update_smtp_settings(
             should_clear_password=clear_smtp_password == CHECKBOX_ON,
         )
     except ValidationError:
-        return _settings_redirect(SettingsNotice.INVALID)
+        return _settings_redirect(SettingsNotice.INVALID, SettingsTab.MAIL)
     await get_context(request).app_settings.update_smtp_settings(form.to_update())
-    return _settings_redirect(SettingsNotice.SAVED)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.MAIL)
 
 
 @protected.post("/settings/mail/test")
@@ -360,13 +297,15 @@ async def send_test_mail(request: Request, csrf: CsrfField) -> RedirectResponse:
     """给当前收件地址发一封测试邮件；有冷却时间，不能连续触发。"""
     verify_csrf(request, csrf)
     if not test_mail_limiter.try_acquire():
-        return _settings_redirect(SettingsNotice.COOLDOWN)
+        return _settings_redirect(SettingsNotice.COOLDOWN, SettingsTab.MAIL)
     context = get_context(request)
     is_ready = await context.app_settings.get_smtp_config() is not None
     if not is_ready or await context.app_settings.current_recipient() is None:
-        return _settings_redirect(SettingsNotice.MAIL_TEST_SKIPPED)
+        return _settings_redirect(SettingsNotice.MAIL_TEST_SKIPPED, SettingsTab.MAIL)
     is_sent = await context.notify.send_test(NotifyChannel.EMAIL)
-    return _settings_redirect(SettingsNotice.MAIL_TEST_SENT if is_sent else SettingsNotice.MAIL_TEST_FAILED)
+    return _settings_redirect(
+        SettingsNotice.MAIL_TEST_SENT if is_sent else SettingsNotice.MAIL_TEST_FAILED, SettingsTab.MAIL
+    )
 
 
 TemplateField = Annotated[str, Form(max_length=MAX_MAIL_TEMPLATE_LENGTH)]
@@ -382,9 +321,9 @@ async def update_mail_template(
     try:
         normalized = normalize_template(template, context.settings.tz)
     except MailTemplateError as exc:
-        return await _render_settings(request, SettingsNotice.TEMPLATE_INVALID, template, str(exc))
+        return await _render_settings(request, SettingsTab.MAIL, SettingsNotice.TEMPLATE_INVALID, template, str(exc))
     await context.app_settings.update_mail_template(normalized)
-    return _settings_redirect(SettingsNotice.SAVED)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.MAIL)
 
 
 @protected.post("/settings/mail/template/reset")
@@ -392,7 +331,7 @@ async def reset_mail_template(request: Request, csrf: CsrfField) -> RedirectResp
     """恢复默认 HTML 邮件模板。"""
     verify_csrf(request, csrf)
     await get_context(request).app_settings.update_mail_template("")
-    return _settings_redirect(SettingsNotice.TEMPLATE_RESET)
+    return _settings_redirect(SettingsNotice.TEMPLATE_RESET, SettingsTab.MAIL)
 
 
 @protected.post("/settings/mail/template/preview")
@@ -406,7 +345,7 @@ async def preview_mail_template(request: Request, csrf: CsrfField, template: Tem
     try:
         html = render_template(template or default_template(), await context.notify.preview_context())
     except MailTemplateError as exc:
-        return _render(request, "error.html", {"message": f"模板无法渲染：{exc}"}, HTTP_BAD_REQUEST)
+        return await render_page(request, "error.html", {"message": f"模板无法渲染：{exc}"}, HTTP_BAD_REQUEST)
     return HTMLResponse(html, headers={CSP_HEADER: MAIL_PREVIEW_CSP})
 
 
@@ -425,9 +364,9 @@ async def update_bark_settings(
             server=bark_server, device_key=bark_key, should_clear_device_key=clear_bark_key == CHECKBOX_ON
         )
     except ValidationError:
-        return _settings_redirect(SettingsNotice.INVALID)
+        return _settings_redirect(SettingsNotice.INVALID, SettingsTab.BARK)
     await get_context(request).app_settings.update_bark_settings(form.to_update())
-    return _settings_redirect(SettingsNotice.SAVED)
+    return _settings_redirect(SettingsNotice.SAVED, SettingsTab.BARK)
 
 
 @protected.post("/settings/bark/test")
@@ -435,22 +374,24 @@ async def send_test_bark(request: Request, csrf: CsrfField) -> RedirectResponse:
     """发一条 Bark 测试推送；有冷却时间。"""
     verify_csrf(request, csrf)
     if not test_bark_limiter.try_acquire():
-        return _settings_redirect(SettingsNotice.COOLDOWN)
+        return _settings_redirect(SettingsNotice.COOLDOWN, SettingsTab.BARK)
     context = get_context(request)
     if await context.app_settings.get_bark_config() is None:
-        return _settings_redirect(SettingsNotice.BARK_TEST_SKIPPED)
+        return _settings_redirect(SettingsNotice.BARK_TEST_SKIPPED, SettingsTab.BARK)
     is_sent = await context.notify.send_test(NotifyChannel.BARK)
-    return _settings_redirect(SettingsNotice.BARK_TEST_SENT if is_sent else SettingsNotice.BARK_TEST_FAILED)
+    return _settings_redirect(
+        SettingsNotice.BARK_TEST_SENT if is_sent else SettingsNotice.BARK_TEST_FAILED, SettingsTab.BARK
+    )
 
 
 def _qq_redirect(notice: QqNotice) -> RedirectResponse:
-    return _redirect(f"/qq?notice={notice.value}")
+    return redirect(f"/qq?notice={notice.value}")
 
 
 @protected.get("/qq", response_class=HTMLResponse)
 async def qq_page(request: Request, notice: Annotated[QqNotice | None, Query()] = None) -> HTMLResponse:
     """QQ 接入页：录入 Auth Token、扫码登录、快速登录登录过的账号、退出换号。"""
-    return _render(
+    return await render_page(
         request,
         "qq.html",
         {

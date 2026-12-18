@@ -14,6 +14,7 @@ from note_cue.config import Settings
 from note_cue.consts.llbot_consts import WEBUI_PASSWORD_BYTES
 from note_cue.consts.notify_consts import MAIL_LOG_LIMIT, NotifyChannel, SmtpSecurity
 from note_cue.consts.setting_consts import SETTING_FALSE, SETTING_TRUE, SecretSource, SettingKey
+from note_cue.consts.web_consts import DEFAULT_HOME_PAGE, DEFAULT_UI_LAYOUT, HomePage, UiLayout
 from note_cue.dao import app_setting_dao, notification_dao
 from note_cue.dao.database import SessionFactory
 from note_cue.manager.llm_client import LlmConfig
@@ -30,6 +31,16 @@ class MailSettings:
 
     mail_to: str
     is_enabled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class UiPreferences:
+    """看板外观偏好。主题与强调色只影响浏览器显示，存在浏览器本地，不在这里。"""
+
+    layout: UiLayout = DEFAULT_UI_LAYOUT
+    default_home: HomePage = DEFAULT_HOME_PAGE
+    is_calendar_showing_ignored: bool = False
+    """日历页是否也显示已忽略的事务。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +155,33 @@ class _ResolvedSettings:
             logger.warning("invalid stored llm budget, falling back to environment value")
             return self._env.llm_daily_budget_usd
 
+    def layout(self) -> UiLayout:
+        value = self._stored.get(SettingKey.UI_LAYOUT)
+        if value is None:
+            return DEFAULT_UI_LAYOUT
+        try:
+            return UiLayout(value)
+        except ValueError:
+            logger.warning("invalid stored ui layout, falling back to default")
+            return DEFAULT_UI_LAYOUT
+
+    def default_home(self) -> HomePage:
+        value = self._stored.get(SettingKey.UI_DEFAULT_HOME)
+        if value is None:
+            return DEFAULT_HOME_PAGE
+        try:
+            return HomePage(value)
+        except ValueError:
+            logger.warning("invalid stored default home, falling back to default")
+            return DEFAULT_HOME_PAGE
+
+    def ui(self) -> UiPreferences:
+        return UiPreferences(
+            layout=self.layout(),
+            default_home=self.default_home(),
+            is_calendar_showing_ignored=self._stored.get(SettingKey.CALENDAR_SHOW_IGNORED) == SETTING_TRUE,
+        )
+
     def mail(self) -> MailSettings:
         return MailSettings(
             mail_to=self.text(SettingKey.MAIL_TO, self._env.mail_to),
@@ -247,6 +285,22 @@ class SettingsService:
         """
         await self._save(
             {SettingKey.MAIL_TO: mail_to, SettingKey.MAIL_ENABLED: SETTING_TRUE if is_enabled else SETTING_FALSE},
+            {},
+        )
+
+    async def get_ui_preferences(self) -> UiPreferences:
+        """看板外观偏好；没保存过或存的值无效时用默认值。"""
+        return (await self._resolve()).ui()
+
+    async def update_ui_preferences(self, preferences: UiPreferences) -> None:
+        """保存看板外观偏好（已由 Web 层校验为合法枚举值）。"""
+        is_showing = preferences.is_calendar_showing_ignored
+        await self._save(
+            {
+                SettingKey.UI_LAYOUT: preferences.layout.value,
+                SettingKey.UI_DEFAULT_HOME: preferences.default_home.value,
+                SettingKey.CALENDAR_SHOW_IGNORED: SETTING_TRUE if is_showing else SETTING_FALSE,
+            },
             {},
         )
 

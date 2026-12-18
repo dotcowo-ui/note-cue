@@ -22,6 +22,9 @@ class SettingKey(StrEnum):
     BARK_SERVER = "bark_server"
     LLBOT_WEBUI_PASSWORD = "llbot_webui_password"  # noqa: S105 -- 设置项的键名，不是口令
     MAIL_HTML_TEMPLATE = "mail_html_template"
+    UI_LAYOUT = "ui_layout"
+    UI_DEFAULT_HOME = "ui_default_home"
+    CALENDAR_SHOW_IGNORED = "calendar_show_ignored"
 
 
 SECRET_SETTING_KEYS = frozenset(

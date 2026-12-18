@@ -1,17 +1,19 @@
 """Web 层公共依赖：应用容器、模板、时间格式化。"""
 
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from note_cue.app_context import AppContext
-from note_cue.clock import to_local
+from note_cue.clock import now_millis, to_local
 from note_cue.consts.item_consts import ItemStatus, Urgency
 from note_cue.consts.notify_consts import NotifyResult
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.web_consts import DATETIME_DISPLAY_FORMAT, DATETIME_INPUT_FORMAT
-from note_cue.labels import kind_label, label, sort_label
+from note_cue.labels import bucket_label, home_label, kind_label, label, layout_label, scope_label, sort_label
+from note_cue.service.agenda import format_moment
 from note_cue.service.sanitizer import mask_id
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -20,6 +22,9 @@ EMPTY_DISPLAY = "—"
 EMAIL_SEPARATOR = "@"
 EMAIL_MASK = "***"
 DEFAULT_BADGE_VARIANT = "outline"
+CLOCK_FORMAT = "%H:%M"
+SHORT_TIME_FORMAT = "%m-%d %H:%M"
+"""来源消息等次要信息用的短时间，不带年份。"""
 BADGE_VARIANTS: dict[str, str] = {
     Urgency.IMMEDIATE: "destructive",
     Urgency.DIGEST: "warning",
@@ -48,6 +53,21 @@ def badge_variant(value: str | None) -> str:
     return BADGE_VARIANTS.get(value or "", DEFAULT_BADGE_VARIANT)
 
 
+def page_url(request: Request, **changes: object) -> str:
+    """当前页面的地址，替换或去掉部分查询参数（值为 None 表示去掉）。
+
+    只拼当前路径与查询串，结果一定是站内相对地址；参数值经过 URL 编码。
+    """
+    params = dict(request.query_params)
+    for key, value in changes.items():
+        if value is None:
+            params.pop(key, None)
+        else:
+            params[key] = str(value)
+    query = urlencode(params)
+    return f"{request.url.path}?{query}" if query else request.url.path
+
+
 def get_context(request: Request) -> AppContext:
     """取出挂在 app.state 上的应用容器。"""
     return request.app.state.context
@@ -64,7 +84,24 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     def input_time(millis: int | None) -> str:
         return to_local(millis, tz).strftime(DATETIME_INPUT_FORMAT) if millis is not None else ""
 
+    def moment(millis: int | None) -> str:
+        return format_moment(millis, now_millis(), tz) if millis is not None else EMPTY_DISPLAY
+
+    def clock(millis: int | None) -> str:
+        return to_local(millis, tz).strftime(CLOCK_FORMAT) if millis is not None else EMPTY_DISPLAY
+
+    def short_time(millis: int | None) -> str:
+        return to_local(millis, tz).strftime(SHORT_TIME_FORMAT) if millis is not None else EMPTY_DISPLAY
+
+    templates.env.globals["page_url"] = page_url
     templates.env.filters["display_time"] = display_time
+    templates.env.filters["moment"] = moment
+    templates.env.filters["clock"] = clock
+    templates.env.filters["short_time"] = short_time
+    templates.env.filters["bucket_label"] = bucket_label
+    templates.env.filters["scope_label"] = scope_label
+    templates.env.filters["layout_label"] = layout_label
+    templates.env.filters["home_label"] = home_label
     templates.env.filters["input_time"] = input_time
     templates.env.filters["mask_id"] = mask_id
     templates.env.filters["label"] = label

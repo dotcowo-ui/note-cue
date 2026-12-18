@@ -1,0 +1,10 @@
+{# 分诊板式右栏：展开选中事务的详情。变量：detail (ItemDetail 或 None)、scope (ListScope)。 #}
+{% from "_macros.html" import empty_state with context %}
+<aside class="triage-pane" aria-label="事务详情">
+  {% if detail %}
+  {% set return_to = scope %}
+  {% include "_item_detail.html" %}
+  {% else %}
+  {{ empty_state('没有选中的事务。') }}
+  {% endif %}
+</aside>

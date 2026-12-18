@@ -1,0 +1,65 @@
+{# 各页面共用的小部件。里面用到 request（CSRF token、当前地址），导入时要带上下文：
+   {% from "_macros.html" import category_pill, time_chip with context %} #}
+{% from "_icons.html" import icon %}
+
+{% macro csrf_field() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+{%- endmacro %}
+
+{# 分类胶囊：颜色由 data-category 决定（见 css/app-tokens.css）。 #}
+{% macro category_pill(category) -%}
+<span class="pill" data-category="{{ category }}">{{ category | label }}</span>
+{%- endmacro %}
+
+{# 相对时间胶囊，如「逾期 6 天」「还有 21 天」；view 是 ItemView。 #}
+{% macro time_chip(view) -%}
+<span class="chip numeric" data-tone="{{ view.tone }}">{{ view.relative_text }}</span>
+{%- endmacro %}
+
+{# 改期徽章；没改过期不输出。 #}
+{% macro reschedule_pill(item) -%}
+{% if item.reschedule_count %}<span class="pill" data-kind="reschedule">改期 {{ item.reschedule_count }}</span>{% endif %}
+{%- endmacro %}
+
+{# 紧急度信号格：即时 4 格、摘要 3 格、仅看板 1 格。 #}
+{% macro urgency_mark(urgency) -%}
+<span class="urgency-mark" data-urgency="{{ urgency }}" title="{{ urgency | label }}"><i></i><i></i><i></i><i></i><span class="visually-hidden">{{ urgency | label }}</span></span>
+{%- endmacro %}
+
+{# 改期前后对比：有原定时间才输出。 #}
+{% macro reschedule_compare(item) -%}
+{% set previous = item.previous_start_at or item.previous_deadline_at %}
+{% if previous %}
+<span class="reschedule-compare numeric"><s>{{ previous | moment }}</s>{{ icon('arrow-right') }}<span>{{ (item.start_at or item.deadline_at) | moment }}</span></span>
+{% endif %}
+{%- endmacro %}
+
+{# 一键反馈按钮（确认 / 忽略）。return_to 取 ReturnTo 的值，决定提交后回到哪个页面。 #}
+{% macro feedback_button(item_id, verdict, return_to, text, variant='', size='sm', hotkey='') -%}
+<form method="post" action="/items/{{ item_id }}/feedback" class="inline-form" {% if hotkey %}data-hotkey="{{ hotkey }}"{% endif %}>
+  {{ csrf_field() }}
+  <input type="hidden" name="verdict" value="{{ verdict }}">
+  <input type="hidden" name="return_to" value="{{ return_to }}">
+  <button type="submit" class="pk-btn" {% if variant %}data-variant="{{ variant }}"{% endif %} data-size="{{ size }}">{{ text }}{% if hotkey %}<kbd class="kbd">{{ hotkey }}</kbd>{% endif %}</button>
+</form>
+{%- endmacro %}
+
+{# 某一天的彩色圆点（最多三个），cell 是 DayCell。 #}
+{% macro day_dots(cell) -%}
+<span class="day-dots" aria-hidden="true">{% for category in cell.categories[:3] %}<i class="dot" data-category="{{ category }}"></i>{% endfor %}</span>
+{%- endmacro %}
+
+{# 分页条，listing 是 ListPage。 #}
+{% macro pager(listing) -%}
+{% if listing.page_count > 1 %}
+<nav class="pager" aria-label="分页">
+  <span class="muted numeric">第 {{ listing.page }} / {{ listing.page_count }} 页，共 {{ listing.total }} 条</span>
+  {% if listing.page > 1 %}<a class="pk-btn" data-variant="outline" data-size="sm" href="{{ page_url(request, page=listing.page - 1, item=none) }}">上一页</a>{% endif %}
+  {% if listing.page < listing.page_count %}<a class="pk-btn" data-variant="outline" data-size="sm" href="{{ page_url(request, page=listing.page + 1, item=none) }}">下一页</a>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}
+
+{% macro empty_state(text) -%}
+<p class="empty-state">{{ text }}</p>
+{%- endmacro %}

@@ -4,7 +4,7 @@ from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatus, Urgency
 from note_cue.consts.notify_consts import NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
-from note_cue.consts.web_consts import ItemSortField
+from note_cue.consts.web_consts import AgendaBucket, HomePage, ItemSortField, ListScope, UiLayout
 
 LABELS: dict[str, str] = {
     ItemStatus.PENDING: "待确认",
@@ -51,6 +51,30 @@ SORT_LABELS: dict[str, str] = {
     ItemSortField.DEADLINE: "截止时间",
 }
 """排序字段同理：deadline 与事务类别重名。"""
+BUCKET_LABELS: dict[str, str] = {
+    AgendaBucket.OVERDUE: "已逾期",
+    AgendaBucket.TODAY: "今天",
+    AgendaBucket.TOMORROW: "明天",
+    AgendaBucket.THIS_WEEK: "本周",
+    AgendaBucket.LATER: "之后",
+    AgendaBucket.UNDATED: "无日期",
+}
+SCOPE_LABELS: dict[str, str] = {
+    ListScope.TODAY: "今天",
+    ListScope.INBOX: "收件箱",
+    ListScope.ITEMS: "全部事务",
+    ListScope.ARCHIVE: "已归档",
+}
+LAYOUT_LABELS: dict[str, str] = {
+    UiLayout.FOCUS: "聚焦",
+    UiLayout.TRIAGE: "分诊",
+}
+HOME_LABELS: dict[str, str] = {
+    HomePage.TODAY: "今天",
+    HomePage.INBOX: "收件箱",
+    HomePage.CALENDAR: "日历",
+}
+"""分组、列表页、板式、首页各自成表：它们的取值（today、inbox）互相重名。"""
 
 
 def label(value: str | None) -> str:
@@ -72,3 +96,31 @@ def sort_label(value: str | None) -> str:
     if value is None:
         return ""
     return SORT_LABELS.get(value, value)
+
+
+def bucket_label(value: str | None) -> str:
+    """时间分组的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return BUCKET_LABELS.get(value, value)
+
+
+def scope_label(value: str | None) -> str:
+    """列表页的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return SCOPE_LABELS.get(value, value)
+
+
+def layout_label(value: str | None) -> str:
+    """板式的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return LAYOUT_LABELS.get(value, value)
+
+
+def home_label(value: str | None) -> str:
+    """首页选项的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return HOME_LABELS.get(value, value)

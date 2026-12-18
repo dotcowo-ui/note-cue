@@ -276,6 +276,9 @@ class ItemService:
             target.location = target.location or draft.location
             target.action_required = target.action_required or draft.action_required
             return UpsertResult(target.id, UpsertChange.MERGED)
+        if is_time_changed:
+            target.previous_start_at = target.start_at
+            target.previous_deadline_at = target.deadline_at
         target.start_at = draft.start_at if draft.start_at is not None else target.start_at
         target.deadline_at = draft.deadline_at if draft.deadline_at is not None else target.deadline_at
         target.location = draft.location or target.location

@@ -14,10 +14,95 @@ class ItemSortField(StrEnum):
 class NavKey(StrEnum):
     """侧边栏导航项，用于高亮当前页面。"""
 
+    TODAY = "today"
+    INBOX = "inbox"
+    CALENDAR = "calendar"
     ITEMS = "items"
+    ARCHIVE = "archive"
     GROUPS = "groups"
     SETTINGS = "settings"
     QQ = "qq"
+
+
+class UiLayout(StrEnum):
+    """列表页板式，在「设置 › 外观」切换。"""
+
+    FOCUS = "focus"
+    """聚焦：按时间分组的单列日程，右侧是倒计时与月历。"""
+    TRIAGE = "triage"
+    """分诊：三栏高密度，右栏直接展开详情，支持键盘操作。"""
+
+
+class HomePage(StrEnum):
+    """登录后与访问 ``/`` 时进入的页面。"""
+
+    TODAY = "today"
+    INBOX = "inbox"
+    CALENDAR = "calendar"
+
+
+class ListScope(StrEnum):
+    """四个事务列表页。两种板式共用同一份数据。"""
+
+    TODAY = "today"
+    """全部活跃事务，按时间分组。"""
+    INBOX = "inbox"
+    """只看待确认，按时间分组。"""
+    ITEMS = "items"
+    """全部事务，可按状态筛选、排序、分页。"""
+    ARCHIVE = "archive"
+    """已忽略与已过期，分页。"""
+
+
+class AgendaBucket(StrEnum):
+    """按时间分组的桶，顺序即页面上的展示顺序。"""
+
+    OVERDUE = "overdue"
+    TODAY = "today"
+    TOMORROW = "tomorrow"
+    THIS_WEEK = "this_week"
+    LATER = "later"
+    UNDATED = "undated"
+
+
+class TimeTone(StrEnum):
+    """相对时间胶囊的语气，对应不同配色。"""
+
+    DANGER = "danger"
+    """已逾期。"""
+    ACCENT = "accent"
+    """今天、明天。"""
+    INFO = "info"
+    """更远的将来。"""
+    MUTED = "muted"
+    """没有时间。"""
+
+
+class CalendarView(StrEnum):
+    """日历页的视图。"""
+
+    WEEK = "week"
+    AGENDA = "agenda"
+
+
+class ReturnTo(StrEnum):
+    """反馈提交后回到哪里（白名单，不接受任意地址，防开放重定向）。"""
+
+    DETAIL = "detail"
+    TODAY = "today"
+    INBOX = "inbox"
+    ITEMS = "items"
+    ARCHIVE = "archive"
+    CALENDAR = "calendar"
+
+
+class SettingsTab(StrEnum):
+    """设置页的标签。"""
+
+    APPEARANCE = "appearance"
+    LLM = "llm"
+    MAIL = "mail"
+    BARK = "bark"
 
 
 class SettingsNotice(StrEnum):
@@ -55,6 +140,47 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_PAGE_NUMBER = 10_000
 MAX_PASSWORD_LENGTH = 256
+
+DEFAULT_UI_LAYOUT = UiLayout.FOCUS
+DEFAULT_HOME_PAGE = HomePage.TODAY
+HOME_PATHS: dict[HomePage, str] = {
+    HomePage.TODAY: "/today",
+    HomePage.INBOX: "/inbox",
+    HomePage.CALENDAR: "/calendar",
+}
+LIST_PATHS: dict[ListScope, str] = {
+    ListScope.TODAY: "/today",
+    ListScope.INBOX: "/inbox",
+    ListScope.ITEMS: "/items",
+    ListScope.ARCHIVE: "/archive",
+}
+RETURN_PATHS: dict[ReturnTo, str] = {
+    ReturnTo.TODAY: "/today",
+    ReturnTo.INBOX: "/inbox",
+    ReturnTo.ITEMS: "/items",
+    ReturnTo.ARCHIVE: "/archive",
+    ReturnTo.CALENDAR: "/calendar",
+}
+"""``ReturnTo.DETAIL`` 不在表里：它回到该事务自己的详情页。"""
+
+MAX_AGENDA_ITEMS = 500
+"""「今天」「收件箱」一次最多载入的活跃事务数；个人使用远到不了这个量，只是防止无界查询。"""
+OVERDUE_LOOKBACK_DAYS = 7
+"""「已逾期」分组只看最近这些天内过期、且没有任何反馈的事务。"""
+MAX_OVERDUE_ITEMS = 50
+UPCOMING_TIMELINE_DAYS = 14
+"""右栏「未来 N 天」时间轴的天数。"""
+DAYS_PER_WEEK = 7
+CALENDAR_HEATMAP_WEEKS = 4
+"""日历页底部热力条覆盖的周数。"""
+MAX_CALENDAR_ITEMS = 500
+MAX_SEARCH_LENGTH = 60
+"""搜索词长度上限，与事务标题长度上限一致。"""
+GROUP_ACTIVITY_DAYS = 7
+"""群分级页「近 N 天消息」柱状图的天数。"""
+ACTIVITY_BAR_LEVELS = 10
+"""迷你柱状图的高度档位数。页面不能写内联样式，高度只能落在预定义的 CSS class 上。"""
+ISO_DATE_LENGTH = len("2026-12-31")
 
 SESSION_COOKIE_NAME = "note_cue_session"
 SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600
