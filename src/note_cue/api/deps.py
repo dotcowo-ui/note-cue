@@ -8,7 +8,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 
 from note_cue.app_context import AppContext
-from note_cue.clock import now_millis, to_local
+from note_cue.clock import format_local, is_displayable, now_millis
 from note_cue.consts.item_consts import MAX_ACTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH, ItemStatus, Urgency
 from note_cue.consts.llm_consts import MICRO_USD_PER_USD
 from note_cue.consts.notify_consts import NotifyResult
@@ -49,6 +49,7 @@ BADGE_VARIANTS: dict[str, str] = {
     Urgency.DIGEST: "warning",
     ItemStatus.PENDING: "secondary",
     ItemStatus.CONFIRMED: "success",
+    NotifyResult.PENDING: "warning",
     NotifyResult.SENT: "success",
     NotifyResult.FAILED: "destructive",
     SecretSource.DASHBOARD: "success",
@@ -109,25 +110,28 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
     tz = context.settings.tz
 
+    # 下面的过滤器遇到超出可显示范围的时间（库里早年的异常数据）一律显示占位符，不让页面报错
     def display_time(millis: int | None) -> str:
-        """完整本地时间，如 ``2026-12-18 14:00``；None 显示占位符。"""
-        return to_local(millis, tz).strftime(DATETIME_DISPLAY_FORMAT) if millis is not None else EMPTY_DISPLAY
+        """完整本地时间，如 ``2026-12-18 14:00``；None 或时间异常显示占位符。"""
+        return format_local(millis, tz, DATETIME_DISPLAY_FORMAT, EMPTY_DISPLAY)
 
     def input_time(millis: int | None) -> str:
-        """``datetime-local`` 输入框的值；None 为空串。"""
-        return to_local(millis, tz).strftime(DATETIME_INPUT_FORMAT) if millis is not None else ""
+        """``datetime-local`` 输入框的值；None 或时间异常为空串。"""
+        return format_local(millis, tz, DATETIME_INPUT_FORMAT, "")
 
     def moment(millis: int | None) -> str:
-        """相对今天的时间文案，如 ``今天 14:00``；None 显示占位符。"""
-        return format_moment(millis, now_millis(), tz) if millis is not None else EMPTY_DISPLAY
+        """相对今天的时间文案，如 ``今天 14:00``；None 或时间异常显示占位符。"""
+        if millis is None or not is_displayable(millis):
+            return EMPTY_DISPLAY
+        return format_moment(millis, now_millis(), tz)
 
     def clock(millis: int | None) -> str:
-        """只显示时分，如 ``14:00``；None 显示占位符。"""
-        return to_local(millis, tz).strftime(CLOCK_FORMAT) if millis is not None else EMPTY_DISPLAY
+        """只显示时分，如 ``14:00``；None 或时间异常显示占位符。"""
+        return format_local(millis, tz, CLOCK_FORMAT, EMPTY_DISPLAY)
 
     def short_time(millis: int | None) -> str:
-        """不带年份的短时间，如 ``12-18 14:00``；None 显示占位符。"""
-        return to_local(millis, tz).strftime(SHORT_TIME_FORMAT) if millis is not None else EMPTY_DISPLAY
+        """不带年份的短时间，如 ``12-18 14:00``；None 或时间异常显示占位符。"""
+        return format_local(millis, tz, SHORT_TIME_FORMAT, EMPTY_DISPLAY)
 
     templates.env.globals["page_url"] = page_url
     templates.env.globals["form_limits"] = FORM_LIMITS

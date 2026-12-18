@@ -108,7 +108,9 @@ async def test_skip_confident_irrelevant_but_keep_direct_and_degraded(session_fa
 
 async def test_expire(session_factory) -> None:
     service = ItemService(session_factory, TZ)
-    past = await service.upsert(_candidate("过去", raw_ids=[]), _outcome(title="旧", start_time=_when(-MILLIS_PER_DAY)))
+    past = await service.upsert(
+        _candidate("过去", raw_ids=[]), _outcome(title="旧", start_time=_when(-2 * MILLIS_PER_HOUR))
+    )
     assert await service.expire_items() == 1
     async with session_factory() as session:
         assert (await session.get(NoticeItem, past.item_id)).status == ItemStatus.EXPIRED

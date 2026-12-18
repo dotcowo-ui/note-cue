@@ -74,3 +74,7 @@ FALLBACK_TITLE_LENGTH = 30
 """模型不可用时，用原文前若干字作为待确认事务的标题。"""
 RESCHEDULE_SIMILARITY_THRESHOLD = 0.5
 """模型判为「安排变更」时，同群事务标题相似度或包含度达到该值即视为改期对象。"""
+ITEM_TIME_MIN_DAYS_BEFORE_SENT = 1
+"""模型给出的开始 / 截止时间最早可以比消息发出时间早这么多天，再早的当作没有时间。"""
+ITEM_TIME_MAX_DAYS_AFTER_SENT = 730
+"""模型给出的开始 / 截止时间最晚可以比消息发出时间晚这么多天（约两年），再晚的当作没有时间。"""

@@ -392,3 +392,18 @@ async def test_mail_template_edit_preview_and_reset(web) -> None:
     reset = await client.post("/settings/mail/template/reset", data={"csrf_token": token})
     assert reset.headers["location"] == "/settings?tab=mail&notice=template_reset"
     assert await context.app_settings.get_mail_template() == ""
+
+
+async def test_pages_survive_absurd_stored_times(web) -> None:
+    # 报告 M-3：旧版本可能把 0001-01-01 这样的时间存进库，页面要显示占位符而不是 500
+    client, context, item_id = web
+    async with context.session_factory() as session:
+        item = await session.get(NoticeItem, item_id)
+        item.start_at = -62135625943000
+        item.deadline_at = 10**15
+        item.previous_start_at = -62135625943000
+        await session.commit()
+    await _login(client)
+    for path in (*PAGES, f"/items/{item_id}", "/items?status=expired", "/archive", f"/today?item={item_id}"):
+        response = await client.get(path)
+        assert response.status_code == 200, path
