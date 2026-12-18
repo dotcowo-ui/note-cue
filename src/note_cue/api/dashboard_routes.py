@@ -55,6 +55,7 @@ from note_cue.consts.web_consts import (
     SettingsTab,
     UiLayout,
 )
+from note_cue.labels import TOKEN_VALIDATION_LABELS, WEBUI_PASSWORD_SOURCE_LABELS
 from note_cue.manager.llbot_client import LlbotError
 from note_cue.model.schemas import MAX_GROUP_ID, MIN_GROUP_ID
 from note_cue.service.classify_service import LlmCheckResult
@@ -65,6 +66,7 @@ from note_cue.service.mail_template_service import (
     normalize_template_async,
     render_mail_async,
 )
+from note_cue.service.qq_login_service import ReplaceConfirmationRequiredError
 from note_cue.service.settings_service import SecretReentryRequiredError, UiPreferences
 
 router = APIRouter()
@@ -430,12 +432,15 @@ def _qq_redirect(notice: QqNotice) -> RedirectResponse:
 
 @protected.get("/qq", response_class=HTMLResponse)
 async def qq_page(request: Request, notice: Annotated[QqNotice | None, Query()] = None) -> HTMLResponse:
-    """QQ 接入页：录入 Auth Token、扫码登录、快速登录登录过的账号、退出换号。"""
+    """QQ 接入页：LLBot 管理口令、Auth Token 录入与更换、扫码登录、快速登录登录过的账号、退出换号。"""
+    view = await get_context(request).qq_login.view()
     return await render_page(
         request,
         "qq.html",
         {
-            "view": await get_context(request).qq_login.view(),
+            "view": view,
+            "password_source_label": WEBUI_PASSWORD_SOURCE_LABELS[view.password.source],
+            "token_validation_label": TOKEN_VALIDATION_LABELS.get(view.token_validation, ""),
             "notice": notice,
             "max_token_length": MAX_AUTH_TOKEN_LENGTH,
             "poll_seconds": QQ_STATUS_POLL_SECONDS,
@@ -455,15 +460,19 @@ TokenField = Annotated[str, Form(max_length=MAX_AUTH_TOKEN_LENGTH)]
 
 
 @protected.post("/qq/token")
-async def submit_auth_token(request: Request, csrf: CsrfField, auth_token: TokenField = "") -> RedirectResponse:
-    """把 Auth Token 交给 LLBot 保存并校验；note-cue 不保存它。"""
+async def submit_auth_token(
+    request: Request, csrf: CsrfField, auth_token: TokenField = "", confirm_replace: CheckboxField = ""
+) -> RedirectResponse:
+    """把 Auth Token 交给 LLBot 保存并校验（首次填写或更换）；note-cue 不保存它。已登录时须勾选确认。"""
     verify_csrf(request, csrf)
     try:
         form = SecretTokenForm(value=auth_token)
     except ValidationError:
         return _qq_redirect(QqNotice.INVALID)
     try:
-        await get_context(request).qq_login.submit_auth_token(form.value)
+        await get_context(request).qq_login.submit_auth_token(form.value, confirm_replace == CHECKBOX_ON)
+    except ReplaceConfirmationRequiredError:
+        return _qq_redirect(QqNotice.CONFIRM_REQUIRED)
     except LlbotError:
         return _qq_redirect(QqNotice.LLBOT_FAILED)
     return _qq_redirect(QqNotice.TOKEN_SUBMITTED)
@@ -471,7 +480,7 @@ async def submit_auth_token(request: Request, csrf: CsrfField, auth_token: Token
 
 @protected.post("/qq/password")
 async def update_llbot_password(request: Request, csrf: CsrfField, password: TokenField = "") -> RedirectResponse:
-    """LLBot 已被设置过其他 WebUI 口令时，在这里填入那个口令，加密保存。"""
+    """填写或更换 LLBot 管理口令，加密保存；优先于自动读取的口令文件。锁定期间也可保存，解锁后才发送。"""
     verify_csrf(request, csrf)
     try:
         form = SecretTokenForm(value=password)
@@ -479,6 +488,14 @@ async def update_llbot_password(request: Request, csrf: CsrfField, password: Tok
         return _qq_redirect(QqNotice.INVALID)
     await get_context(request).app_settings.update_llbot_password(form.value)
     return _qq_redirect(QqNotice.PASSWORD_SAVED)
+
+
+@protected.post("/qq/password/clear")
+async def clear_llbot_password(request: Request, csrf: CsrfField) -> RedirectResponse:
+    """清除看板保存的管理口令（包括解不开的密文），改用自动读取 LLBot 的口令文件。"""
+    verify_csrf(request, csrf)
+    await get_context(request).app_settings.clear_llbot_password()
+    return _qq_redirect(QqNotice.PASSWORD_CLEARED)
 
 
 @protected.post("/qq/qrcode/refresh")

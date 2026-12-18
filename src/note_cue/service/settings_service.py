@@ -4,20 +4,22 @@
 密钥类设置项加密后入库，读取时解密；页面只显示来源，不显示内容。
 """
 
+import hashlib
+import hmac
 import logging
-import secrets
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from note_cue.clock import now_millis
 from note_cue.config import Settings
-from note_cue.consts.llbot_consts import WEBUI_PASSWORD_BYTES
+from note_cue.consts.llbot_consts import WEBUI_PASSWORD_FINGERPRINT_CONTEXT, WebuiPasswordSlot, WebuiPasswordSource
 from note_cue.consts.notify_consts import MAIL_LOG_LIMIT, NotifyChannel, SmtpSecurity
 from note_cue.consts.setting_consts import (
     BARK_SETTING_KEYS,
     INITIAL_SESSION_VERSION,
+    LLBOT_SETTING_KEYS,
     LLM_SETTING_KEYS,
     MAIL_SETTING_KEYS,
     SETTING_FALSE,
@@ -30,6 +32,7 @@ from note_cue.consts.setting_consts import (
 from note_cue.consts.web_consts import DEFAULT_HOME_PAGE, DEFAULT_UI_LAYOUT, HomePage, UiLayout
 from note_cue.dao import app_setting_dao, notification_dao
 from note_cue.dao.database import SessionFactory
+from note_cue.manager.llbot_client import StoredWebuiPassword
 from note_cue.manager.llm_client import LlmConfig
 from note_cue.manager.notifier import BarkConfig, SmtpConfig
 from note_cue.manager.secret_box import SecretBox, SecretDecryptError
@@ -38,9 +41,15 @@ from note_cue.service.errors import InvalidInputError
 
 logger = logging.getLogger(__name__)
 
-PAGE_SETTING_KEYS = frozenset(SettingKey) - {SettingKey.LLBOT_WEBUI_PASSWORD, SettingKey.SESSION_VERSION}
-"""设置页一次读出的设置项：页面要展示的全部内容，不含 LLBot 口令和会话版本号。"""
+PAGE_SETTING_KEYS = frozenset(SettingKey) - LLBOT_SETTING_KEYS - {SettingKey.SESSION_VERSION}
+"""设置页一次读出的设置项：页面要展示的全部内容，不含 LLBot 口令相关项和会话版本号。"""
 GROUPS_PAGE_SETTING_KEYS = UI_SETTING_KEYS | {SettingKey.LLM_DAILY_BUDGET_USD}
+STORED_LLBOT_PASSWORD_KEY = SettingKey.LLBOT_WEBUI_PASSWORD
+LLBOT_REJECTION_KEYS: dict[WebuiPasswordSlot, SettingKey] = {
+    WebuiPasswordSlot.STORED: SettingKey.LLBOT_REJECTED_STORED_FINGERPRINT,
+    WebuiPasswordSlot.FILE: SettingKey.LLBOT_REJECTED_FILE_FINGERPRINT,
+}
+"""各来源位置的被拒指纹存在哪个设置项。"""
 
 
 class SecretReentryRequiredError(InvalidInputError):
@@ -417,19 +426,67 @@ class SettingsService:
         """保存 HTML 邮件模板（调用方已校验能渲染），空串表示恢复默认。"""
         await self._save({SettingKey.MAIL_HTML_TEMPLATE: source}, {})
 
-    async def get_llbot_password(self) -> str:
-        """note-cue 保管的 LLBot WebUI 口令；尚未生成时随机生成并加密入库。"""
-        resolved = await self._resolve({SettingKey.LLBOT_WEBUI_PASSWORD})
-        password, _ = resolved.secret(SettingKey.LLBOT_WEBUI_PASSWORD, "")
-        if password:
-            return password
-        password = secrets.token_urlsafe(WEBUI_PASSWORD_BYTES)
-        await self._save({}, {SettingKey.LLBOT_WEBUI_PASSWORD: SecretUpdate(password)})
-        return password
+    async def load_llbot_password(self) -> StoredWebuiPassword:
+        """库里的 LLBot 管理口令、来历与被拒指纹。
 
-    async def update_llbot_password(self, password: str) -> None:
-        """改用用户在看板上填写的 LLBot WebUI 口令（LLBot 此前已被设置过其他口令时使用）。"""
-        await self._save({}, {SettingKey.LLBOT_WEBUI_PASSWORD: SecretUpdate(password)})
+        密文解不开（``SESSION_SECRET`` 换过）时 ``is_unreadable`` 为真、``value`` 为空串；密文原样保留，
+        只有用户在看板上重新填写才会覆盖。早期版本没有记录来历的口令按 note-cue 生成处理。
+        """
+        resolved = await self._resolve(LLBOT_SETTING_KEYS)
+        plain, origin = resolved.secret(STORED_LLBOT_PASSWORD_KEY, "")
+        rejected = {slot: value for slot, key in LLBOT_REJECTION_KEYS.items() if (value := resolved.text(key, ""))}
+        if not plain:
+            return StoredWebuiPassword(is_unreadable=origin == SecretSource.UNREADABLE, rejected=rejected)
+        marker = resolved.text(SettingKey.LLBOT_WEBUI_PASSWORD_ORIGIN, "")
+        is_dashboard = marker == WebuiPasswordSource.DASHBOARD
+        source = WebuiPasswordSource.DASHBOARD if is_dashboard else WebuiPasswordSource.GENERATED
+        return StoredWebuiPassword(value=plain, source=source, rejected=rejected)
+
+    def fingerprint_llbot_password(self, plain: str) -> str:
+        """被拒口令的指纹：以会话密钥为键的 HMAC-SHA256。
+
+        不能直接存 SHA-256(口令)——那正是发给 LLBot 的认证凭据；HMAC 没有会话密钥就既不能认证也不能离线比对。
+        """
+        key = self._env.session_secret.get_secret_value().encode("utf-8")
+        message = WEBUI_PASSWORD_FINGERPRINT_CONTEXT + plain.encode("utf-8")
+        return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+    async def save_generated_llbot_password(self, plain: str) -> bool:
+        """保存 note-cue 生成的口令（LLBot 尚未设置口令时）；库里已有密文（包括解不开的）时不覆盖，返回 False。"""
+        async with self._session_factory() as session:
+            existing = await app_setting_dao.get_value(session, STORED_LLBOT_PASSWORD_KEY)
+        if existing:
+            logger.warning("llbot webui password already stored; generated password discarded")
+            return False
+        await self._save(
+            {SettingKey.LLBOT_WEBUI_PASSWORD_ORIGIN: WebuiPasswordSource.GENERATED.value},
+            {STORED_LLBOT_PASSWORD_KEY: SecretUpdate(plain)},
+        )
+        return True
+
+    async def save_llbot_rejections(self, rejected: Mapping[WebuiPasswordSlot, str]) -> None:
+        """覆盖保存各来源位置的被拒口令指纹；位置不在映射里表示清除。"""
+        await self._save({key: rejected.get(slot, "") for slot, key in LLBOT_REJECTION_KEYS.items()}, {})
+
+    async def update_llbot_password(self, plain: str) -> None:
+        """改用用户在看板上填写的 LLBot 管理口令（覆盖库里原有的，包括解不开的密文）。
+
+        用户重新填写就是要求再试一次，所以同时清除库里口令的被拒记录。
+        """
+        await self._save(
+            {
+                SettingKey.LLBOT_WEBUI_PASSWORD_ORIGIN: WebuiPasswordSource.DASHBOARD.value,
+                SettingKey.LLBOT_REJECTED_STORED_FINGERPRINT: "",
+            },
+            {STORED_LLBOT_PASSWORD_KEY: SecretUpdate(plain)},
+        )
+
+    async def clear_llbot_password(self) -> None:
+        """清除看板保存的口令（包括解不开的密文），改用自动读取的口令文件。"""
+        await self._save(
+            {SettingKey.LLBOT_WEBUI_PASSWORD_ORIGIN: "", SettingKey.LLBOT_REJECTED_STORED_FINGERPRINT: ""},
+            {STORED_LLBOT_PASSWORD_KEY: SecretUpdate(should_clear=True)},
+        )
 
     async def update_bark_settings(self, update: BarkSettingsUpdate) -> None:
         """保存 Bark 设置。

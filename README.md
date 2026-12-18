@@ -122,7 +122,23 @@ docker compose --profile llbot up -d
 
 ## QQ 接入
 
-LLBot 以纯协议模式运行（单个容器、无需特权）。QQ 号和 LLBot Auth Token 都不写进配置文件：在看板「QQ 接入」页填入 Auth Token（交给 LLBot 保存与校验），扫码登录，之后可以随时退出换号，登录过的账号可以免扫码切回。LLBot 的 WebUI 口令由 note-cue 首次连接时自动生成，加密保存在本机数据库。详见 [docs/m0-runbook.md](docs/m0-runbook.md)。
+LLBot 以纯协议模式运行（单个容器、无需特权）。QQ 号和 LLBot Auth Token 都不写进配置文件：在看板「QQ 接入」页填入 Auth Token（交给 LLBot 保存与校验），扫码登录，之后可以随时退出换号，登录过的账号可以免扫码切回。详见 [docs/m0-runbook.md](docs/m0-runbook.md)。
+
+「QQ 接入」页有两张容易混淆的卡片：
+
+- **Auth Token**：LLBot 访问签名服务用的凭据，在 auth.luckylillia.com 获取，只交给 LLBot 保存与校验，note-cue 不入库、不记日志。连得上 LLBot 时随时可以更换。按 LLBot 源码，更换后 LLBot 保存新 Token 并重新校验；已登录时不会断开当前登录、不需要重新扫码，新 Token 在下次登录或断线重连时才用上（新 Token 无效时之后的重连可能失败）。已登录时更换需要勾选确认。
+- **LLBot 管理口令**：note-cue 访问 LLBot 管理接口（WebUI）用的口令。来源按优先级：
+  1. 看板上填写并保存的口令（加密存库；以前由 note-cue 自动生成并保存的口令也在这里，照常使用）；
+  2. 自动读取 LLBot 的口令文件 `LLBOT_WEBUI_PASSWORD_FILE`（默认 `data/llbot/webui_token.txt`；文件不存在、读不了、为空或超过 4 KB 都当作没有，内容变了会重读）；
+  3. 都没有时先不带口令探测：LLBot 还没设置口令，note-cue 才生成一个、设置给 LLBot 并加密存库；LLBot 已有口令，页面提示填写，不发送任何猜测。
+
+  卡片显示当前用的是哪个来源（看板填写 / 自动读取文件 / note-cue 生成 / 未配置），不显示口令本身和长度；可以填写或更换口令，也可以清除看板保存的口令、改用自动读取。
+
+LLBot 的管理接口连续 4 次口令错误（不分来源）会锁定 1 小时，所以 note-cue：
+
+- 口令被 LLBot 判错后，把它的指纹（以 `SESSION_SECRET` 为键的 HMAC，不是口令摘要）存进数据库，重启后也不会再发同一个口令，直到那个来源里的口令变了（看板上重新填写也算）；口令被接受时清掉指纹。看板保存的口令被拒而口令文件里有另一个口令时，改用文件里的，页面会说明。
+- 收到「锁定」后记下解锁时间，到点前不再向 LLBot 发任何请求，页面显示剩余分钟数，到点自动恢复；锁定期间口令表单照常可用，保存的口令等解锁后才发送。想立刻解除，可以重启 LLBot 容器：`docker compose --profile llbot restart llbot`（锁定计数只在 LLBot 内存里），重启后 QQ 可能需要重新登录。
+- 更换 `SESSION_SECRET` 后库里的口令解不开：不生成新口令、不覆盖原来的密文，改用口令文件；页面提示重新填写或改回原来的 `SESSION_SECRET`。
 
 ## 运行设置
 
