@@ -36,6 +36,10 @@ async def calendar_page(
         return await render_page(request, "error.html", {"message": DATE_OUT_OF_RANGE_MESSAGE}, HTTP_BAD_REQUEST)
     context = get_context(request)
     ui = await context.app_settings.get_ui_preferences()
-    calendar = await context.calendar_view.page(view, anchor, is_showing_ignored=ui.is_calendar_showing_ignored)
+    # 待确认面板与导航计数共用一份看板快照，一次请求只查一次活跃事务
+    snapshot = await context.dashboard.snapshot()
+    calendar = await context.calendar_view.page(
+        view, anchor, is_showing_ignored=ui.is_calendar_showing_ignored, snapshot=snapshot
+    )
     values = {"calendar": calendar, "views": list(CalendarView), "nav": NavKey.CALENDAR}
-    return await render_page(request, "calendar.html", values, ui=ui)
+    return await render_page(request, "calendar.html", values, ui=ui, snapshot=snapshot)

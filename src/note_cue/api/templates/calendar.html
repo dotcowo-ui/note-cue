@@ -130,6 +130,22 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
           </details>
           {% endif %}
           {% endfor %}
+          {% for more in day.overflows %}
+          <details class="cal-pop cal-event cal-more {{ more.position_class }}"{% if more.is_late_column %} data-late{% endif %}>
+            <summary aria-label="还有 {{ more.count }} 件"><span class="more-count numeric">+{{ more.count }}</span></summary>
+            <div class="event-card more-card" role="group" aria-label="同一时段的其他 {{ more.count }} 件事务">
+              <p class="event-card-title">同一时段还有 {{ more.count }} 件</p>
+              <ul class="more-list">
+                {% for block in more.blocks %}
+                <li class="more-item" data-category="{{ block.view.item.category }}"{% if block.is_ignored %} data-ignored{% endif %}>
+                  <span class="more-time numeric">{% if block.is_ghost %}原定 {% endif %}{{ block.time_text }}</span>
+                  <a class="more-title" href="/items/{{ block.view.item.id }}">{{ block.view.item.title }}</a>
+                </li>
+                {% endfor %}
+              </ul>
+            </div>
+          </details>
+          {% endfor %}
           {% if cal.now_marker and cal.now_marker.column == day.column %}
           <span class="now-line slot-start-{{ cal.now_marker.slot }}" id="cal-now" aria-label="现在 {{ cal.now_marker.text }}"></span>
           {% endif %}

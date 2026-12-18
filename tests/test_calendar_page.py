@@ -1,5 +1,6 @@
 """看板日历页：块的列 / 起始格 / 跨度、重叠并排、截止行、原定时间块、翻页、非法日期、已忽略开关、CSP、转义。"""
 
+import ast
 import re
 import secrets
 from datetime import date, datetime
@@ -17,9 +18,11 @@ from note_cue.consts.calendar_view_consts import LANE_GRID_COLUMNS, MAX_LANES, M
 from note_cue.consts.item_consts import ItemCategory, ItemStatus, Urgency
 from note_cue.consts.time_consts import DEFAULT_TIMEZONE
 from note_cue.consts.web_consts import CalendarView
+from note_cue.dao import item_dao
 from note_cue.model.orm import Base, GroupInfo, NoticeItem
-from note_cue.service import calendar_view_service
+from note_cue.service import calendar_view_service, dashboard_service
 from note_cue.service.calendar_view_service import CalendarViewService, SlotRange, assign_lanes, slot_range
+from note_cue.service.dashboard_service import DashboardService
 from note_cue.service.settings_service import UiPreferences
 from tests.fakes import ScriptedCompleter
 
@@ -30,6 +33,7 @@ NOW_LOCAL = datetime(YEAR, 12, 18, 10, 48, tzinfo=TZ)
 """固定的「现在」：周五。这一周是 12月14日（周一）到 20 日。"""
 NOW = from_local(NOW_LOCAL, TZ)
 CSS_PATH = Path(__file__).parent.parent / "src/note_cue/api/static/css/calendar.css"
+SERVICE_PATH = Path(calendar_view_service.__file__)
 CSRF_PATTERN = re.compile(r'name="csrf_token" value="([^"]+)"')
 INLINE_PATTERN = re.compile(r"<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\bsrc=)[^>]*>")
 XSS_TITLE = "<b>班会</b><script>alert(1)</script>"
@@ -63,9 +67,16 @@ async def _add(session_factory, *items: NoticeItem) -> None:
         await session.commit()
 
 
+@pytest.fixture(autouse=True)
+def fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    """日历页与看板快照共用同一个固定的「现在」。"""
+    monkeypatch.setattr(dashboard_service, "now_millis", lambda: NOW)
+
+
 async def _page(session_factory, anchor: date | None = None, *, is_showing_ignored: bool = False):
+    snapshot = await DashboardService(session_factory, TZ).snapshot()
     service = CalendarViewService(session_factory, TZ)
-    return await service.page(CalendarView.WEEK, anchor, is_showing_ignored=is_showing_ignored, now=NOW)
+    return await service.page(CalendarView.WEEK, anchor, is_showing_ignored=is_showing_ignored, snapshot=snapshot)
 
 
 def _blocks(page):
@@ -98,10 +109,12 @@ def test_assign_lanes_puts_overlaps_side_by_side() -> None:
     assert assign_lanes(ranges) == [(1, 2), (2, 2), (1, 2), (1, 1)]
 
 
-def test_assign_lanes_caps_lane_count() -> None:
+def test_assign_lanes_collapses_overflow_instead_of_stacking() -> None:
+    """C-12：同一时刻超过 MAX_LANES 个块时，多出来的收起（车道 0），留最后一条车道给「+N」。"""
     lanes = assign_lanes([SlotRange(10, 2, False)] * (MAX_LANES + 2))
-    assert {count for _, count in lanes} == {MAX_LANES}
-    assert all(1 <= lane <= MAX_LANES for lane, _ in lanes)
+    visible = [(lane, count) for lane, count in lanes if lane]
+    assert visible == [(lane, MAX_LANES) for lane in range(1, MAX_LANES)]
+    assert sum(1 for lane, _ in lanes if lane == 0) == 3
 
 
 def test_css_defines_every_position_class() -> None:
@@ -235,7 +248,6 @@ async def test_pending_panel_heatmap_and_next(session_factory) -> None:
 
 @pytest.fixture
 async def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(calendar_view_service, "now_millis", lambda: NOW)
     login_value = secrets.token_urlsafe(16)
     overrides = {
         "database_url": f"sqlite+aiosqlite:///{tmp_path / 'web.db'}",
@@ -337,3 +349,88 @@ async def test_feedback_returns_to_same_view_and_week(web, view: str, anchor: st
     location = response.headers["location"]
     assert location.startswith("/calendar?")
     assert f"view={view}" in location and f"date={expected_date}" in location
+
+
+# ---------------- 审查修复：C-8 / C-12 / P-4 / P-9 / R-2 ----------------
+
+
+async def test_start_and_deadline_in_same_week_both_show(session_factory) -> None:
+    """C-8：周二开始、周四截止，开始块和截止条都要画；热力条两天都算。"""
+    await _add(session_factory, _item("社团招新", start_at=_at(15, 10), deadline_at=_at(17, 18)))
+    page = await _page(session_factory)
+    assert [(block.column, block.is_ghost) for block in _blocks(page)] == [(2, False)]
+    assert [(chip.column, chip.time_text) for day in page.week for chip in day.deadlines] == [(4, "18:00")]
+    assert [entry.time_text for entry in page.week[1].entries] == ["10:00 – 11:00"]
+    assert [entry.time_text for entry in page.week[3].entries] == ["截止 18:00"]
+    cells = page.heatmap[0].cells
+    assert (cells[1].count, cells[3].count) == (1, 1)
+
+
+async def test_overflow_blocks_collapse_into_more_entry(session_factory) -> None:
+    """C-12：同一时刻 6 个块，只画 3 个加一个「+3」，互不完全重叠。"""
+    await _add(session_factory, *[_item(f"讲座{index}", start_at=_at(16, 14)) for index in range(MAX_LANES + 2)])
+    page = await _page(session_factory)
+    day = page.week[2]
+    assert len(day.blocks) == MAX_LANES - 1
+    (overflow,) = day.overflows
+    assert overflow.count == 3
+    assert {block.view.item.title for block in overflow.blocks} | {block.view.item.title for block in day.blocks} == {
+        f"讲座{index}" for index in range(MAX_LANES + 2)
+    }
+    lanes = [block.lane for block in day.blocks] + [overflow.lane]
+    assert sorted(lanes) == list(range(1, MAX_LANES + 1))
+    assert overflow.position_class == f"slot-start-15 slot-span-2 lane-{MAX_LANES}-{MAX_LANES}"
+
+
+async def test_calendar_request_loads_active_items_once(web, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P-4：一次 /calendar 请求只查一次活跃事务（导航计数与待确认面板共用看板快照）。"""
+    client, _ = web
+    calls: list[int] = []
+    original = item_dao.list_active
+
+    async def counting(session, limit):
+        calls.append(limit)
+        return await original(session, limit)
+
+    monkeypatch.setattr(item_dao, "list_active", counting)
+    assert (await client.get("/calendar")).status_code == 200
+    assert len(calls) == 1
+
+
+def test_motion_respects_reduced_motion() -> None:
+    """P-9：calendar.css 里每条带过渡或动画的规则，在 prefers-reduced-motion 下都关掉。"""
+    css = re.sub(r"/\*.*?\*/", "", CSS_PATH.read_text(encoding="utf-8"), flags=re.S)
+    reduced = "".join(re.findall(r"@media \(prefers-reduced-motion: reduce\) \{(.*?)\n\}", css, re.S))
+    animated = [
+        selector.strip()
+        for selector, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", css)
+        if re.search(r"\b(transition|animation)\s*:", body) and "none" not in body
+    ]
+    assert animated
+    assert [selector for selector in animated if selector not in reduced] == []
+
+
+def test_public_functions_have_docstrings() -> None:
+    """R-2：日历服务里所有不以下划线开头的函数（含内部函数）都有 docstring。"""
+    tree = ast.parse(SERVICE_PATH.read_text(encoding="utf-8"))
+    missing = [
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and not node.name.startswith("_")
+        and not ast.get_docstring(node)
+    ]
+    assert missing == []
+
+
+async def test_overflow_entry_renders_without_js(web) -> None:
+    """C-12：「+N」用 <details> 展开，被收起的事务都能看到。"""
+    client, context = web
+    async with context.session_factory() as session:
+        session.add_all([_item(f"并发讲座{index}", start_at=_at(16, 9)) for index in range(MAX_LANES + 1)])
+        await session.commit()
+    html = (await client.get("/calendar?date=2026-12-16")).text
+    assert re.search(r'<details class="cal-pop cal-event cal-more[^"]*"', html)
+    assert "+2" in html
+    assert all(f"并发讲座{index}" in html for index in range(MAX_LANES + 1))
+    assert not INLINE_PATTERN.search(html)
