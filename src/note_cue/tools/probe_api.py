@@ -11,6 +11,7 @@ from typing import Any
 from note_cue.config import Settings
 from note_cue.consts.onebot_consts import ActionName
 from note_cue.manager.onebot_client import OneBotClient, OneBotError
+from note_cue.model.schemas import MAX_GROUP_ID, MIN_GROUP_ID
 from note_cue.service.record_store import RecordStore
 
 logger = logging.getLogger(__name__)
@@ -18,8 +19,6 @@ logger = logging.getLogger(__name__)
 PROBE_KIND = "probe"
 DEFAULT_HISTORY_COUNT = 20
 MAX_HISTORY_COUNT = 100
-MIN_GROUP_ID = 10_000
-MAX_GROUP_ID = 99_999_999_999
 
 
 def _group_id(value: str) -> int:

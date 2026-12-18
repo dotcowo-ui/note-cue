@@ -20,6 +20,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from note_cue.consts.onebot_consts import AUTH_HEADER, AUTH_SCHEME, RESPONSE_STATUS_OK, RETCODE_OK, ActionName
+from note_cue.service.sanitizer import mask_id
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ async def _replay(ws: ServerConnection, replay: FixtureReplay) -> None:
         event = {**event, "time": int(time.time())}
         replay.sent.append(event)
         await ws.send(json.dumps(event, ensure_ascii=False))
-        logger.info("pushed event message_id=%s group=*%s", event["message_id"], str(event["group_id"])[-4:])
+        logger.info("pushed event message_id=%s group=%s", event["message_id"], mask_id(event["group_id"]))
         await asyncio.sleep(replay.interval)
     logger.info("replay finished, events=%d", len(pending))
 
