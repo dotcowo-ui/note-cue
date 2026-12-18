@@ -223,18 +223,6 @@ async def list_calendar_items(session: AsyncSession, min_confidence: float) -> l
 
 
 @wrap_dao_errors
-async def list_source_texts(session: AsyncSession, item_id: int) -> list[str]:
-    """按时间顺序列出事务来源消息的文本。"""
-    statement = (
-        select(RawMessage.plain_text)
-        .join(ItemSource, ItemSource.raw_message_id == RawMessage.id)
-        .where(ItemSource.item_id == item_id)
-        .order_by(RawMessage.sent_at)
-    )
-    return list(await session.scalars(statement))
-
-
-@wrap_dao_errors
 async def list_active(session: AsyncSession, limit: int) -> list[NoticeItem]:
     """列出活跃（待确认、已确认）事务，新的在前。"""
     statement = select(NoticeItem).where(NoticeItem.status.in_(ACTIVE_STATUSES)).order_by(NoticeItem.id.desc())

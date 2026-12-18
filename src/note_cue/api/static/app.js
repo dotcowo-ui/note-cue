@@ -1,4 +1,4 @@
-// note-cue 看板外壳的少量交互：明暗 / 强调色切换、搜索快捷键、顶部进度条、下拉框自动提交、QQ 接入页状态轮询。
+// note-cue 看板外壳的少量交互：明暗 / 强调色 / 排列密度切换、搜索快捷键、顶部进度条、下拉框自动提交、QQ 接入页状态轮询。
 // 页面自己的脚本放在 js/ 下，由各页面模板的 scripts 块引入。
 // 行为照 ProtoKit 的 ThemeToggle、AccentPicker、TopProgress 组件实现。
 (function () {
@@ -6,6 +6,10 @@
 
   var THEME_KEY = "note-cue-theme";
   var ACCENT_KEY = "note-cue-accent";
+  var DENSITY_KEY = "note-cue-density";
+  var DENSITY_VALUES = ["compact", "comfortable", "spacious"];
+  var DENSITY_ATTRIBUTE = "data-density";
+  var DENSITY_CHOICE_ATTRIBUTE = "data-density-choice";
   var CROSSFADE_MILLIS = 350;
   var REVEAL_MILLIS = 550;
   var REVEAL_EASING = "cubic-bezier(0.215, 0.61, 0.355, 1)";
@@ -127,6 +131,33 @@
     mark();
   }
 
+  // 排列密度：页面上任意位置的 [data-density-choice] 按钮都能切换（侧栏开关、设置页外观标签），
+  // 用事件委托处理，后插入的按钮也生效；当前档标 aria-pressed="true"
+  function markDensityChoices() {
+    var density = root.getAttribute(DENSITY_ATTRIBUTE);
+    document.querySelectorAll("[" + DENSITY_CHOICE_ATTRIBUTE + "]").forEach(function (choice) {
+      choice.setAttribute("aria-pressed", choice.getAttribute(DENSITY_CHOICE_ATTRIBUTE) === density ? "true" : "false");
+    });
+  }
+
+  function initDensitySwitch() {
+    document.addEventListener("click", function (event) {
+      var choice = event.target.closest("[" + DENSITY_CHOICE_ATTRIBUTE + "]");
+      if (!choice) {
+        return;
+      }
+      var density = choice.getAttribute(DENSITY_CHOICE_ATTRIBUTE);
+      if (DENSITY_VALUES.indexOf(density) < 0) {
+        return;
+      }
+      event.preventDefault();
+      root.setAttribute(DENSITY_ATTRIBUTE, density);
+      remember(DENSITY_KEY, density);
+      markDensityChoices();
+    });
+    markDensityChoices();
+  }
+
   // 离开当前页面时显示顶部进度条，进度按 NProgress 的规则缓慢爬升
   function initTopProgress() {
     var bar = document.querySelector(".top-progress-bar");
@@ -246,6 +277,7 @@
 
   initThemeToggle();
   initAccentPicker();
+  initDensitySwitch();
   initSearchShortcut();
   initTopProgress();
   initAutoSubmit();

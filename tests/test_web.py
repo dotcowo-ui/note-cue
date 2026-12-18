@@ -274,9 +274,23 @@ async def test_pages_follow_strict_csp(web) -> None:
             assert INLINE_STYLE_PATTERN.search(page) is None, (layout, path)
             assert EXTERNAL_RESOURCE_PATTERN.search(page) is None, (layout, path)
             assert f'data-layout="{layout.value}"' in page, (layout, path)
+    # 侧栏的排列密度开关：三档各一个按钮；无 JS 时 <html> 按适中显示
+    page = (await client.get("/today")).text
+    choices = re.findall(r'data-density-choice="([a-z]+)"', page)
+    assert choices == ["compact", "comfortable", "spacious"] and 'data-density="comfortable"' in page
     for asset in STATIC_ASSETS:
         assert (await client.get(f"/static/{asset}")).status_code == 200, asset
     assert (await client.get("/static/app.css")).status_code == 404
+    # 密度的存储键、取值与 token 在脚本和样式里都在
+    init_script = (await client.get("/static/theme-init.js")).text
+    app_script = (await client.get("/static/app.js")).text
+    tokens = (await client.get("/static/css/app-tokens.css")).text
+    assert "note-cue-density" in init_script and "note-cue-density" in app_script
+    assert "data-density-choice" in app_script
+    for density in ("compact", "comfortable", "spacious"):
+        assert density in init_script and f'[data-density="{density}"]' in tokens
+    for token in ("--space-row", "--space-gap", "--space-section", "--space-card"):
+        assert tokens.count(f"{token}:") == 3, token
 
 
 async def test_mail_settings_validation_and_save(web) -> None:
