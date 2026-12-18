@@ -17,6 +17,7 @@ from note_cue.service.agenda import (
     build_rail,
     build_view,
     countdown_text,
+    detail_week,
     format_moment,
     group_into_sections,
     month_grid,
@@ -295,3 +296,46 @@ def test_build_rail() -> None:
     assert len(rail.week) == 7 and len(rail.timeline) == 14 and rail.month.title == "2026年12月"
     empty = build_rail([], NOW, TZ, 14)
     assert empty.next_view is None and empty.next_countdown == ""
+
+
+# ---- 详情页周条 ----
+
+
+def _detail_days(item: NoticeItem) -> list:
+    return detail_week(build_view(item, NOW, TZ, LABELS), NOW, TZ)
+
+
+def test_detail_week_follows_anchor() -> None:
+    days = _detail_days(_item(start_at=_at(2026, 12, 24, 9)))
+    assert [cell.day for cell in days] == week_of(date(2026, 12, 24)) and days[0].day == date(2026, 12, 21)
+    assert [cell.weekday_text for cell in days] == list("一二三四五六日")
+    assert [cell.day for cell in days if cell.is_anchor] == [date(2026, 12, 24)]
+    # 锚点在下周：今天不在这一周
+    assert not any(cell.is_today for cell in days) and not any(cell.is_previous for cell in days)
+
+
+def test_detail_week_without_anchor_uses_this_week() -> None:
+    days = _detail_days(_item())
+    assert [cell.day for cell in days] == week_of(date(2026, 12, 16))
+    assert [cell.day for cell in days if cell.is_today] == [date(2026, 12, 16)]
+    assert not any(cell.is_anchor for cell in days)
+
+
+def test_detail_week_marks_previous_day_in_same_week() -> None:
+    item = _item(start_at=_at(2026, 12, 18, 14))
+    item.previous_start_at = _at(2026, 12, 17, 14)
+    days = _detail_days(item)
+    assert [cell.day for cell in days if cell.is_previous] == [date(2026, 12, 17)]
+    assert [cell.day for cell in days if cell.is_anchor] == [date(2026, 12, 18)]
+    assert [cell.day for cell in days if cell.is_today] == [date(2026, 12, 16)]
+    deadline_item = _item(deadline_at=_at(2026, 12, 19, 18))
+    deadline_item.previous_deadline_at = _at(2026, 12, 20, 18)
+    assert [cell.day for cell in _detail_days(deadline_item) if cell.is_previous] == [date(2026, 12, 20)]
+
+
+def test_detail_week_previous_day_in_other_week() -> None:
+    item = _item(start_at=_at(2026, 12, 18, 14))
+    item.previous_start_at = _at(2026, 12, 25, 14)
+    days = _detail_days(item)
+    assert not any(cell.is_previous for cell in days)
+    assert [cell.day for cell in days if cell.is_anchor] == [date(2026, 12, 18)]

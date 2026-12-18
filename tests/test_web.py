@@ -156,6 +156,9 @@ async def test_escaping_and_feedback(web) -> None:
     assert view.item.id == item_id and view.anchor_at is not None and not view.is_deadline_anchor
     assert view.tone == TimeTone.ACCENT and view.relative_text == "明天" and not view.is_overdue
     assert view.group_label == "班级群"
+    week = (await context.dashboard.item_detail(item_id)).week
+    assert len(week) == 7 and sum(cell.is_anchor for cell in week) == 1
+    assert week[0].day.weekday() == 0 and not any(cell.is_previous for cell in week)
     # 紧急度与推送类型的取值重名（digest），标签不能串
     assert ">摘要</span>" in detail and "每日摘要" not in detail
     assert "<script>alert(1)</script>" not in detail and "&lt;script&gt;" in detail

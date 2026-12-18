@@ -90,6 +90,19 @@ class DayCell:
 
 
 @dataclass(frozen=True, slots=True)
+class DetailDay:
+    """详情页周条里的一天。"""
+
+    day: date
+    weekday_text: str
+    is_today: bool
+    is_anchor: bool
+    """事务的时间锚点落在这一天。"""
+    is_previous: bool
+    """最近一次改期前的原定时间（开始或截止）落在这一天。"""
+
+
+@dataclass(frozen=True, slots=True)
 class MonthView:
     """一个月的月历：按周分行，每行周一到周日。"""
 
@@ -274,6 +287,27 @@ def week_of(day: date) -> list[date]:
     """``day`` 所在的那一周，周一到周日。"""
     monday = day - timedelta(days=day.weekday())
     return [monday + timedelta(days=offset) for offset in range(DAYS_PER_WEEK)]
+
+
+def detail_week(view: ItemView, now: int, tz: ZoneInfo) -> list[DetailDay]:
+    """详情页的周条：锚点所在的那一周（周一到周日），没有锚点时取本周。
+
+    标出今天、锚点日，以及改期前原定时间所在的日子（不在这一周就都不标）。
+    """
+    today = to_local(now, tz).date()
+    anchor_day = to_local(view.anchor_at, tz).date() if view.anchor_at is not None else None
+    previous_times = (view.item.previous_start_at, view.item.previous_deadline_at)
+    previous_days = {to_local(value, tz).date() for value in previous_times if value is not None}
+    return [
+        DetailDay(
+            day=day,
+            weekday_text=WEEKDAY_TEXTS[day.weekday()],
+            is_today=day == today,
+            is_anchor=day == anchor_day,
+            is_previous=day in previous_days,
+        )
+        for day in week_of(anchor_day or today)
+    ]
 
 
 def week_strip(views: Sequence[ItemView], now: int, tz: ZoneInfo) -> list[DayCell]:

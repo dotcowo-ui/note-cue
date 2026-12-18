@@ -23,7 +23,7 @@
 | `/search?q=` | `search.html` | `listing` `keyword` |
 | `/groups` | `groups.html` | `groups`（`GroupView` 列表）`tiers` |
 | `/settings?tab=` | `settings.html` | `tab` `tabs` `ui` `layouts` `homes` 及原有变量 |
-| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`） |
+| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`）；`return_to=calendar` 时可另带 `return_view`（`CalendarView`）和 `return_date`（ISO 日期，同 `/calendar` 的 `date`），回到 `/calendar?view=…&date=…`，非法值 422 |
 | `POST /settings/appearance` | — | 表单字段 `layout`、`default_home`、`calendar_show_ignored` |
 
 每个页面都有 `ui`（`UiPreferences`）、`nav_counts`、`nav`、`onebot_connected`、`request`。分诊板式用 `?item=<id>` 指定右栏展开哪条，缺省是列表第一条。
@@ -32,8 +32,8 @@
 
 都在 `src/note_cue/service/` 下，字段含义见各自的 docstring：
 
-- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
-- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
+- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`DetailDay`（`day` `weekday_text` `is_today` `is_anchor` `is_previous`：详情页周条的一天，`is_previous` 是改期前原定时间所在日）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
+- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`；`week`——锚点所在周（无锚点取本周）周一到周日 7 个 `DetailDay`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
 - `calendar_view_service.py`：`CalendarPage`（`view` `today` `days` `views` `pending` `previous_day` `next_day`）。
 - `model/orm.py::NoticeItem` 新增 `previous_start_at`、`previous_deadline_at`（最近一次改期前的时间，可空；旧数据为空，此时只显示「改期 N」）。
 

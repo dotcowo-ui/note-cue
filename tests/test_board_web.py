@@ -270,6 +270,34 @@ async def test_feedback_return_to_whitelist(board) -> None:
         assert response.status_code == 422, bad
 
 
+async def test_calendar_feedback_keeps_week(board) -> None:
+    client, _, ids = board
+    item_id = ids[Titles.PENDING_IMMEDIATE]
+    token = await _csrf(client, "/settings")
+
+    async def post(**fields: str) -> httpx.Response:
+        data = {"csrf_token": token, "verdict": "relevant", **fields}
+        return await client.post(f"/items/{item_id}/feedback", data=data)
+
+    response = await post(return_to="calendar", return_view="agenda", return_date="2027-01-05")
+    assert response.status_code == 303 and response.headers["location"] == "/calendar?view=agenda&date=2027-01-05"
+    assert (await post(return_to="calendar", return_view="week")).headers["location"] == "/calendar?view=week"
+    assert (await post(return_to="calendar", return_date="2026-12-31")).headers[
+        "location"
+    ] == "/calendar?date=2026-12-31"
+    assert (await post(return_to="calendar")).headers["location"] == "/calendar"
+    # 只有回日历时才生效
+    assert (await post(return_to="today", return_view="week", return_date="2027-01-05")).headers["location"] == "/today"
+    for bad in (
+        {"return_view": "month"},
+        {"return_date": "2027-13-01"},
+        {"return_date": "tomorrow"},
+        {"return_date": "2027-01-05&x=1"},
+        {"return_date": "//evil.example"},
+    ):
+        assert (await post(return_to="calendar", **bad)).status_code == 422, bad
+
+
 async def test_search_is_literal_and_escaped(board) -> None:
     client, _, _ = board
     for keyword in ("100%", "满_减", "<script>"):

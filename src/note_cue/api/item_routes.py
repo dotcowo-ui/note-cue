@@ -4,7 +4,9 @@
 ``lists/focus.html``（聚焦）或 ``lists/triage.html``（分诊）。
 """
 
+from datetime import date
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -15,6 +17,7 @@ from note_cue.api.forms import CorrectionForm
 from note_cue.api.render import (
     HTTP_BAD_REQUEST,
     HTTP_NOT_FOUND,
+    HTTP_UNPROCESSABLE_ENTITY,
     MAX_ITEM_ID,
     CsrfField,
     redirect,
@@ -25,11 +28,13 @@ from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus, Urgency
 from note_cue.consts.web_consts import (
     DEFAULT_PAGE_SIZE,
     HOME_PATHS,
+    ISO_DATE_LENGTH,
     MAX_PAGE_NUMBER,
     MAX_PAGE_SIZE,
     MAX_PASSWORD_LENGTH,
     MAX_SEARCH_LENGTH,
     RETURN_PATHS,
+    CalendarView,
     ItemSortField,
     ListScope,
     NavKey,
@@ -180,9 +185,27 @@ async def submit_feedback(
     deadline: FeedbackText = "",
     location: FeedbackText = "",
     action_required: FeedbackText = "",
+    return_view: Annotated[CalendarView | None, Form()] = None,
+    return_date: Annotated[str, Form(max_length=ISO_DATE_LENGTH)] = "",
 ) -> Response:
-    """提交反馈：相关 / 无关 / 纠正字段。完成后回到 ``return_to`` 指定的页面（白名单）。"""
+    """提交反馈：相关 / 无关 / 纠正字段。完成后回到 ``return_to`` 指定的页面（白名单）。
+
+    ``return_to`` 为日历时，可带 ``return_view``（日历视图）与 ``return_date``（ISO 日期，同 ``/calendar`` 的
+    ``date`` 参数）回到原来那一周；其它去向忽略这两个字段。日期不合法返回 422。
+    """
     verify_csrf(request, csrf)
+    calendar_query: dict[str, str] = {}
+    if return_to == ReturnTo.CALENDAR:
+        if return_view is not None:
+            calendar_query["view"] = return_view.value
+        if return_date:
+            try:
+                # 用解析后的日期重新格式化，跳转地址里不出现用户原样输入的字符串
+                calendar_query["date"] = date.fromisoformat(return_date).isoformat()
+            except ValueError:
+                return await render_page(
+                    request, "error.html", {"message": "日期格式不正确"}, HTTP_UNPROCESSABLE_ENTITY
+                )
     context = get_context(request)
     correction = None
     if verdict == FeedbackVerdict.CORRECTED:
@@ -201,4 +224,5 @@ async def submit_feedback(
         await context.feedback.submit(item_id, verdict, correction)
     except ItemNotFoundError:
         return await render_page(request, "error.html", {"message": "事务不存在"}, HTTP_NOT_FOUND)
-    return redirect(RETURN_PATHS.get(return_to, f"/items/{item_id}"))
+    target = RETURN_PATHS.get(return_to, f"/items/{item_id}")
+    return redirect(f"{target}?{urlencode(calendar_query)}" if calendar_query else target)
