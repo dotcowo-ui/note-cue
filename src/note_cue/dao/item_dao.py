@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import Select, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -163,10 +163,10 @@ async def count_by_status(session: AsyncSession) -> dict[str, int]:
     return {status: count for status, count in rows}
 
 
-def _time_until(cutoff: int) -> Select[tuple[NoticeItem]]:
-    """带时间、且已有的开始与截止时间都早于 cutoff 的活跃事务。"""
+def _all_times_before(cutoff: int) -> ColumnElement[bool]:
+    """活跃、带时间、且已有的开始与截止时间都早于 cutoff。"""
     has_time = or_(NoticeItem.start_at.is_not(None), NoticeItem.deadline_at.is_not(None))
-    return select(NoticeItem).where(
+    return and_(
         NoticeItem.status.in_(ACTIVE_STATUSES),
         has_time,
         or_(NoticeItem.start_at.is_(None), NoticeItem.start_at < cutoff),
@@ -175,9 +175,95 @@ def _time_until(cutoff: int) -> Select[tuple[NoticeItem]]:
 
 
 @wrap_dao_errors
-async def list_expirable(session: AsyncSession, now: int) -> list[NoticeItem]:
-    """列出时间已全部过去的活跃事务。"""
-    return list(await session.scalars(_time_until(now)))
+async def expire_due(session: AsyncSession, now: int) -> int:
+    """把时间已全部过去的活跃事务标记为已过期（调用方负责提交）。
+
+    用一条带条件的 UPDATE 完成判断与写入：写入时才看状态，不会把刚被人工忽略或确认的事务覆盖回去。
+
+    Returns:
+        标记为已过期的事务数。
+    """
+    statement = (
+        update(NoticeItem)
+        .where(_all_times_before(now))
+        .values(status=ItemStatus.EXPIRED, gmt_modified=now)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return result.rowcount
+
+
+def _has_feedback() -> ColumnElement[bool]:
+    return exists().where(Feedback.item_id == NoticeItem.id)
+
+
+@wrap_dao_errors
+async def mark_relevance(session: AsyncSession, item_id: int, *, is_relevant: bool, now: int) -> bool:
+    """按人工判断更新事务状态（调用方负责提交）。
+
+    相关：已过期的保持已过期（只记相关性），其余变为已确认；无关：变为已忽略。
+    状态与相关性已经是目标值、且已经有过反馈时不更新。判断与写入在同一条 UPDATE 里完成，
+    并发提交时以最后写入的为准。
+
+    Returns:
+        是否更新了；False 表示事务不存在或状态没有变化。
+    """
+    if is_relevant:
+        new_status = case(
+            (NoticeItem.status == ItemStatus.EXPIRED, literal(ItemStatus.EXPIRED.value)),
+            else_=literal(ItemStatus.CONFIRMED.value),
+        )
+        is_target_status = NoticeItem.status.in_((ItemStatus.CONFIRMED, ItemStatus.EXPIRED))
+    else:
+        new_status = literal(ItemStatus.IGNORED.value)
+        is_target_status = NoticeItem.status == ItemStatus.IGNORED
+    is_unchanged = and_(is_target_status, NoticeItem.is_relevant.is_(is_relevant), _has_feedback())
+    statement = (
+        update(NoticeItem)
+        .where(NoticeItem.id == item_id, ~is_unchanged)
+        .values(status=new_status, is_relevant=is_relevant, gmt_modified=now)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return result.rowcount > 0
+
+
+@wrap_dao_errors
+async def apply_correction(
+    session: AsyncSession,
+    item_id: int,
+    *,
+    title: str,
+    start_at: int | None,
+    deadline_at: int | None,
+    location: str | None,
+    action_required: str | None,
+    now: int,
+) -> bool:
+    """写入人工纠正后的字段并标记为已确认、相关（调用方负责提交）。
+
+    一条 UPDATE 写全部字段，并发纠正时以最后写入的为准。
+
+    Returns:
+        是否更新了；False 表示事务不存在。
+    """
+    statement = (
+        update(NoticeItem)
+        .where(NoticeItem.id == item_id)
+        .values(
+            status=ItemStatus.CONFIRMED,
+            is_relevant=True,
+            title=title,
+            start_at=start_at,
+            deadline_at=deadline_at,
+            location=location,
+            action_required=action_required,
+            gmt_modified=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return result.rowcount > 0
 
 
 @wrap_dao_errors
@@ -237,7 +323,7 @@ async def list_recent_expired_unhandled(session: AsyncSession, time_after: int, 
 
     这些是「时间到了但你一直没处理」的事务，看板把它们显示为已逾期。
     """
-    has_feedback = exists().where(Feedback.item_id == NoticeItem.id)
+    has_feedback = _has_feedback()
     statement = (
         select(NoticeItem)
         .where(

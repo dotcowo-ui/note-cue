@@ -141,12 +141,9 @@ class ItemService:
         """
         now = now_millis()
         async with self._session_factory() as session:
-            items = await item_dao.list_expirable(session, now)
-            for item in items:
-                item.status = ItemStatus.EXPIRED
-                item.gmt_modified = now
+            expired_count = await item_dao.expire_due(session, now)
             await session.commit()
-        return len(items)
+        return expired_count
 
     def _build_draft(self, candidate: Candidate, outcome: ClassifyOutcome, now: int) -> NoticeItem:
         judgement = outcome.judgement

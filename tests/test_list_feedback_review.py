@@ -1,5 +1,6 @@
 """评审问题回归：改期对比、排序、截断、反馈一致性、返回列表参数、页码越界、过期扫描、非法选中项、侧栏计数。"""
 
+import asyncio
 import re
 import secrets
 from pathlib import Path
@@ -10,13 +11,14 @@ import pytest
 from note_cue.api.app import create_app
 from note_cue.app_context import build_context
 from note_cue.clock import now_millis, to_local
-from note_cue.consts.item_consts import ItemStatus, UpsertChange, Urgency
+from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus, UpsertChange, Urgency
 from note_cue.consts.time_consts import MILLIS_PER_DAY, MILLIS_PER_HOUR
 from note_cue.consts.web_consts import ItemSortField
-from note_cue.dao import item_dao
+from note_cue.dao import feedback_dao, item_dao
 from note_cue.dao.item_dao import ItemQuery
-from note_cue.model.orm import Base, NoticeItem
+from note_cue.model.orm import Base, Feedback, NoticeItem
 from note_cue.service.agenda import build_view, detail_week, format_moment
+from note_cue.service.errors import ItemNotFoundError
 from note_cue.service.item_service import ItemService
 from tests.test_item_service import TZ, _candidate, _outcome, _seed_raw, _when
 from tests.test_web import _login, _settings
@@ -24,6 +26,8 @@ from tests.test_web import _login, _settings
 GROUP_ID = 900000041
 FINGERPRINT_BYTES = 8
 PAGE_SIZE = 20
+CONCURRENT_PAIRS = 10
+REPEAT_TIMES = 3
 
 
 def _item(title: str, now: int, **fields) -> NoticeItem:
@@ -145,3 +149,82 @@ async def test_sort_by_time_puts_untimed_last(session_factory, sort: ItemSortFie
         items, total = await item_dao.list_page(session, ItemQuery((), sort, 1, PAGE_SIZE))
     assert total == 4
     assert [item.title for item in items] == ["先", "后", "无时间乙", "无时间甲"]
+
+
+# ---- C-4 / C-5 / C-9 反馈一致性 ----
+
+
+async def _feedback_rows(session_factory, item_id: int) -> list[Feedback]:
+    async with session_factory() as session:
+        return await feedback_dao.list_for_item(session, item_id)
+
+
+async def test_concurrent_feedback_matches_last_write(web) -> None:
+    _, context = web
+    now = now_millis()
+    (item_id,) = await _add(context, _item("并发反馈", now, start_at=now + MILLIS_PER_DAY))
+    verdicts = [FeedbackVerdict.RELEVANT, FeedbackVerdict.IRRELEVANT] * CONCURRENT_PAIRS
+    await asyncio.gather(*(context.feedback.submit(item_id, verdict) for verdict in verdicts))
+    rows = await _feedback_rows(context.session_factory, item_id)
+    async with context.session_factory() as session:
+        item = await session.get(NoticeItem, item_id)
+    last = rows[-1]
+    expected_status = ItemStatus.CONFIRMED if last.verdict == FeedbackVerdict.RELEVANT else ItemStatus.IGNORED
+    assert (item.status, item.is_relevant) == (expected_status, last.verdict == FeedbackVerdict.RELEVANT)
+    assert last.expected["is_relevant"] == item.is_relevant
+    # 相邻两条反馈不会是同一结论（状态没变就不写）
+    assert all(earlier.verdict != later.verdict for earlier, later in zip(rows, rows[1:], strict=False))
+
+
+async def test_repeated_feedback_is_recorded_once(web) -> None:
+    _, context = web
+    now = now_millis()
+    (item_id,) = await _add(context, _item("连点确认", now, start_at=now + MILLIS_PER_DAY))
+    for _ in range(REPEAT_TIMES):
+        await context.feedback.submit(item_id, FeedbackVerdict.RELEVANT)
+    assert len(await _feedback_rows(context.session_factory, item_id)) == 1
+    for _ in range(REPEAT_TIMES):
+        await context.feedback.submit(item_id, FeedbackVerdict.IRRELEVANT)
+    rows = await _feedback_rows(context.session_factory, item_id)
+    assert [row.verdict for row in rows] == [FeedbackVerdict.RELEVANT, FeedbackVerdict.IRRELEVANT]
+    with pytest.raises(ItemNotFoundError):
+        await context.feedback.submit(item_id + 1, FeedbackVerdict.RELEVANT)
+
+
+async def test_confirm_expired_then_expire_scan_keeps_one_feedback(web) -> None:
+    _, context = web
+    now = now_millis()
+    expired, to_ignore = await _add(
+        context,
+        _item("已过期待确认", now, status=ItemStatus.EXPIRED, deadline_at=now - MILLIS_PER_DAY),
+        _item("已过期待忽略", now, status=ItemStatus.EXPIRED, deadline_at=now - MILLIS_PER_DAY),
+    )
+    await context.feedback.submit(expired, FeedbackVerdict.RELEVANT)
+    await context.items.expire_items()
+    await context.feedback.submit(expired, FeedbackVerdict.RELEVANT)
+    async with context.session_factory() as session:
+        item = await session.get(NoticeItem, expired)
+    # 确认已过期事务：记一条相关反馈，状态保持已过期，扫描后也不翻转
+    assert (item.status, item.is_relevant) == (ItemStatus.EXPIRED, True)
+    rows = await _feedback_rows(context.session_factory, expired)
+    assert [row.verdict for row in rows] == [FeedbackVerdict.RELEVANT]
+    # 忽略已过期事务保持原样：状态变为已忽略
+    await context.feedback.submit(to_ignore, FeedbackVerdict.IRRELEVANT)
+    async with context.session_factory() as session:
+        assert (await session.get(NoticeItem, to_ignore)).status == ItemStatus.IGNORED
+
+
+async def test_expire_scan_only_touches_active_items(web) -> None:
+    _, context = web
+    now = now_millis()
+    past = now - MILLIS_PER_HOUR
+    confirmed, ignored, future = await _add(
+        context,
+        _item("已确认已过去", now, status=ItemStatus.CONFIRMED, start_at=past),
+        _item("已忽略已过去", now, status=ItemStatus.IGNORED, start_at=past),
+        _item("还没到", now, start_at=now + MILLIS_PER_DAY, deadline_at=past),
+    )
+    assert await context.items.expire_items() == 1
+    async with context.session_factory() as session:
+        statuses = [(await session.get(NoticeItem, item_id)).status for item_id in (confirmed, ignored, future)]
+    assert statuses == [ItemStatus.EXPIRED, ItemStatus.IGNORED, ItemStatus.PENDING]
