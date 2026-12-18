@@ -111,9 +111,8 @@ data-category="{{ entry.view.item.category }}"{% if entry.is_ignored %} data-ign
           {% else %}
           <details class="cal-pop cal-event {{ block.position_class }}" {{ state_attrs(block) }}{% if block.slots.is_clamped %} data-clamped{% endif %}>
             <summary>
-              <span class="event-time numeric">{{ block.time_text }}</span>
+              <span class="event-head"><span class="event-time numeric">{{ block.time_text }}</span>{{ reschedule_pill(item) }}</span>
               <span class="event-title">{{ item.title }}{% if item.location %}<span class="event-location"> · {{ item.location }}</span>{% endif %}</span>
-              {{ reschedule_pill(item) }}
             </summary>
             {{ event_card(block.view) }}
           </details>
