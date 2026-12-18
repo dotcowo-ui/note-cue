@@ -19,7 +19,7 @@ from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatu
 from note_cue.consts.notify_consts import NotifyChannel, NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.time_consts import MILLIS_PER_DAY
-from note_cue.consts.web_consts import HomePage, ItemSortField, SettingsTab, UiLayout
+from note_cue.consts.web_consts import HomePage, ItemSortField, SettingsTab, TimeTone, UiLayout
 from note_cue.labels import KIND_LABELS, LABELS, SORT_LABELS, kind_label, label, sort_label
 from note_cue.model.orm import Base, Feedback, GroupInfo, ItemSource, NoticeItem, RawMessage
 from note_cue.service.settings_service import UiPreferences
@@ -152,6 +152,10 @@ async def test_escaping_and_feedback(web) -> None:
     page = (await client.get("/items")).text
     assert "<b>直播</b>" not in page and "&lt;b&gt;直播&lt;/b&gt;" in page
     detail = (await client.get(f"/items/{item_id}")).text
+    view = (await context.dashboard.item_detail(item_id)).view
+    assert view.item.id == item_id and view.anchor_at is not None and not view.is_deadline_anchor
+    assert view.tone == TimeTone.ACCENT and view.relative_text == "明天" and not view.is_overdue
+    assert view.group_label == "班级群"
     # 紧急度与推送类型的取值重名（digest），标签不能串
     assert ">摘要</span>" in detail and "每日摘要" not in detail
     assert "<script>alert(1)</script>" not in detail and "&lt;script&gt;" in detail
