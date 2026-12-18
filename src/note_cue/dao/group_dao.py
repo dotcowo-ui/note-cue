@@ -28,12 +28,6 @@ async def get_group_names(session: AsyncSession) -> dict[int, str]:
 
 
 @wrap_dao_errors
-async def save_group(session: AsyncSession, group: GroupInfo) -> None:
-    """新增或更新一个群（调用方负责提交）。"""
-    await session.merge(group)
-
-
-@wrap_dao_errors
 async def get_group_labels(session: AsyncSession) -> dict[int, str]:
     """群号到显示名的映射：自己写的备注优先，其次群名；两者都空的群不在内。"""
     rows = await session.execute(select(GroupInfo.group_id, GroupInfo.note, GroupInfo.name))

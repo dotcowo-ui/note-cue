@@ -52,7 +52,14 @@
 - `css/app-tokens.css`：带 `data-category="meeting|deadline|exam|activity|schedule_change|notice|other"` 的元素可用 `var(--cat-color)` `var(--cat-bg)`；带 `data-tone="danger|accent|info|muted"` 的可用 `var(--tone-color)` `var(--tone-bg)`；另有 `--primary-soft` `--primary-softer` `--sidebar-width` `--rail-width`。
 - `css/shell.css`：外壳（侧边栏、`.content`、`.kbd`、`.icon-btn`）。
 - `css/components.css`：`.page-header` `.page-title` `.page-subtitle` `.page-actions` `.section-title` `.pill` `.chip` `.dot` `.day-dots` `.urgency-mark` `.reschedule-compare` `.bars` `.bar-h-N` `.empty-state` `.pager` `.split` `.stack` `.field-list` `.source-list` `.form-grid` `.form-field` `.form-actions` 等。
-- `<html>` 上有 `data-layout="focus|triage"`、`data-theme="light|dark"`、`data-theme-pref="light|dark|system"`、`data-accent`。
+- `<html>` 上有 `data-layout="focus|triage"`、`data-theme="light|dark"`、`data-theme-pref="light|dark|system"`、`data-accent`、`data-density="compact|comfortable|spacious"`。
+- **排列密度**（紧凑 / 适中 / 宽敞，默认适中）：存在浏览器 `localStorage` 的 `note-cue-density`，`theme-init.js` 首屏前写到 `<html data-density>`，非法或缺失时为 `comfortable`；无 JS 时按适中显示。`css/app-tokens.css` 按档给出四个间距 token，页面样式里的行距、间距一律用它们，不写死：
+  - `--space-row`：列表行、表格行的上下内边距；
+  - `--space-gap`：同一块内元素之间的间距；
+  - `--space-section`：分组 / 卡片之间的间距；
+  - `--space-card`：卡片内边距；
+  - 另有 `--row-min-height`（可点击行的最小高度，紧凑档 32px）和随密度变化的 `--content-padding`。
+- **切换入口**：任何带 `data-density-choice="compact|comfortable|spacious"` 的按钮都由 `app.js` 事件委托处理（切换、记住、给当前档加 `aria-pressed="true"`），不用自己写脚本。侧栏底部已有一组（`.density-switch`）；设置页「外观」标签里的三段式由 D 写标记，用 `<button type="button" data-density-choice="…">` 即可。CSS 里可用 `[data-density="compact"] [data-density-choice="compact"]` 这类选择器在 JS 运行前就高亮当前档。
 
 ## 文件归属
 
