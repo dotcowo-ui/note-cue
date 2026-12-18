@@ -121,7 +121,7 @@ button { font: inherit; }
   gap: var(--space-section); align-content: start; padding: var(--content-padding);
 }
 .content.content-fill { height: 100vh; padding: 0; gap: 0; align-content: stretch; overflow: hidden; }
-.shell-bare .content { place-content: center; }
+.shell-bare .content { place-content: center; justify-items: center; }
 .shell-bare .content > * { width: min(24rem, calc(100vw - 3rem)); }
 
 .top-progress { position: fixed; top: 0; right: 0; left: 0; z-index: 1031; pointer-events: none; }
