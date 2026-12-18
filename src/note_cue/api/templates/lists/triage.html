@@ -46,6 +46,9 @@
       {% endif %}
     </header>
 
+    {% if listing.is_truncated %}
+    <p class="triage-truncated" role="note">仅显示最紧迫的前 {{ listing.views | length }} 条，共 {{ listing.total }} 条。</p>
+    {% endif %}
     <div class="triage-scroll" data-triage-list>
       {% if listing.views %}
       {% for section in listing.sections if section.views %}

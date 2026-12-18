@@ -36,7 +36,7 @@ async def render_page(
         context: 页面自己的模板变量。
         status_code: HTTP 状态码。
         ui: 调用方已经读过的外观偏好，传入可省一次查询。
-        snapshot: 调用方已经载入的看板快照，传入可省一次查询。
+        snapshot: 调用方已经载入的看板快照，导航计数直接取它的，省掉计数查询。
 
     Raises:
         DAOError: 读取外观偏好或导航计数失败。
@@ -45,7 +45,8 @@ async def render_page(
     values: dict[str, Any] = {"onebot_connected": app_context.sync.is_connected}
     if request.session.get(SESSION_USER_KEY) is True:
         values["ui"] = ui or await app_context.app_settings.get_ui_preferences()
-        values["nav_counts"] = (snapshot or await app_context.dashboard.snapshot()).nav_counts()
+        # 有快照时直接用它带的计数；没有时只跑几条 COUNT，不为侧栏两个数字载入事务列表
+        values["nav_counts"] = snapshot.nav_counts() if snapshot else await app_context.dashboard.nav_counts()
     values.update(context or {})
     return request.app.state.templates.TemplateResponse(request, name, values, status_code=status_code)
 

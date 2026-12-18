@@ -4,6 +4,7 @@
 ``lists/focus.html``（聚焦）或 ``lists/triage.html``（分诊）。
 """
 
+import re
 from datetime import date
 from typing import Annotated, Any
 from urllib.parse import urlencode
@@ -44,6 +45,7 @@ from note_cue.consts.web_consts import (
 from note_cue.dao.item_dao import ItemQuery
 from note_cue.service.dashboard_service import BoardSnapshot, ItemDetail, ListPage
 from note_cue.service.errors import ItemNotFoundError
+from note_cue.service.settings_service import UiPreferences
 
 router = APIRouter(dependencies=[Depends(require_login)])
 
@@ -55,11 +57,25 @@ SCOPE_NAV: dict[ListScope, NavKey] = {
     ListScope.ITEMS: NavKey.ITEMS,
     ListScope.ARCHIVE: NavKey.ARCHIVE,
 }
-SelectedItem = Annotated[int | None, Query(alias="item", ge=1, le=MAX_ITEM_ID)]
+SelectedItem = Annotated[str | None, Query(alias="item")]
+"""分诊板式选中的事务 id。按原样收下再由 ``_parse_item_id`` 宽松解析：非法值当作没有选中，不报 422。"""
+ITEM_ID_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
+"""合法事务 id 的写法：不以 0 开头的十位以内数字（再与 ``MAX_ITEM_ID`` 比较）。"""
+ITEMS_PATH = RETURN_PATHS[ReturnTo.ITEMS]
+ARCHIVE_PATH = RETURN_PATHS[ReturnTo.ARCHIVE]
+PAGE_PARAM = "page"
 PageNumber = Annotated[int, Query(ge=1, le=MAX_PAGE_NUMBER)]
 PageSize = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)]
 ItemId = Annotated[int, Path(ge=1, le=MAX_ITEM_ID)]
 FeedbackText = Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)]
+
+
+def _parse_item_id(raw: str | None) -> int | None:
+    """解析地址里的 ``item``：非数字、0、负数、超出 id 范围都按没有选中处理。"""
+    if raw is None or ITEM_ID_PATTERN.fullmatch(raw) is None:
+        return None
+    item_id = int(raw)
+    return item_id if item_id <= MAX_ITEM_ID else None
 
 
 async def _selected_detail(request: Request, listing: ListPage, selected_id: int | None) -> ItemDetail | None:
@@ -77,20 +93,51 @@ async def _selected_detail(request: Request, listing: ListPage, selected_id: int
 async def _render_list(
     request: Request,
     listing: ListPage,
-    snapshot: BoardSnapshot,
     selected_id: int | None,
     extra: dict[str, Any] | None = None,
+    *,
+    ui: UiPreferences | None = None,
+    snapshot: BoardSnapshot | None = None,
+    rail_snapshot: BoardSnapshot | None = None,
 ) -> HTMLResponse:
+    """按外观偏好里的板式渲染列表页。
+
+    Args:
+        ui: 调用方已经读过的外观偏好。
+        snapshot: 本次请求已载入的任意快照，导航计数直接取它的，省掉计数查询。
+        rail_snapshot: 本次请求已载入的全部活跃事务快照，聚焦板式右栏用；没有时聚焦板式现载一份，分诊板式不需要。
+    """
     context = get_context(request)
-    ui = await context.app_settings.get_ui_preferences()
+    ui = ui or await context.app_settings.get_ui_preferences()
     values: dict[str, Any] = {"listing": listing, "scope": listing.scope, "nav": SCOPE_NAV[listing.scope]}
     values.update(extra or {})
     if ui.layout == UiLayout.TRIAGE:
         values["detail"] = await _selected_detail(request, listing, selected_id)
-        return await render_page(request, TRIAGE_TEMPLATE, values, ui=ui, snapshot=snapshot)
-    values["rail"] = context.dashboard.rail(snapshot)
+        return await render_page(request, TRIAGE_TEMPLATE, values, ui=ui, snapshot=snapshot or rail_snapshot)
+    rail_snapshot = rail_snapshot or await context.dashboard.snapshot()
+    values["rail"] = context.dashboard.rail(rail_snapshot)
     values["stats"] = await context.dashboard.stats()
-    return await render_page(request, FOCUS_TEMPLATE, values, ui=ui, snapshot=snapshot)
+    return await render_page(request, FOCUS_TEMPLATE, values, ui=ui, snapshot=rail_snapshot)
+
+
+async def _paged_list(
+    request: Request, scope: ListScope, query: ItemQuery
+) -> tuple[ListPage, UiPreferences, BoardSnapshot | None]:
+    """分页列表页的数据；聚焦板式顺带载入右栏快照（同一次会话），分诊板式不载入。"""
+    context = get_context(request)
+    ui = await context.app_settings.get_ui_preferences()
+    if ui.layout == UiLayout.FOCUS:
+        listing, snapshot = await context.dashboard.paged_with_snapshot(scope, query)
+        return listing, ui, snapshot
+    return await context.dashboard.paged(scope, query), ui, None
+
+
+def _last_page_redirect(path: str, listing: ListPage, params: dict[str, object]) -> RedirectResponse | None:
+    """页码超过总页数时重定向到最后一页；查询串只由校验过的参数重新拼出。"""
+    if listing.page <= listing.page_count:
+        return None
+    kept = {key: str(value) for key, value in params.items() if value is not None}
+    return redirect(f"{path}?{urlencode({**kept, PAGE_PARAM: listing.page_count})}")
 
 
 @router.get("/")
@@ -105,7 +152,8 @@ async def today_page(request: Request, selected: SelectedItem = None) -> HTMLRes
     """今天：全部活跃事务，按 已逾期 / 今天 / 明天 / 本周 / 之后 / 无日期 分组。"""
     dashboard = get_context(request).dashboard
     snapshot = await dashboard.snapshot()
-    return await _render_list(request, dashboard.agenda(snapshot, ListScope.TODAY), snapshot, selected)
+    listing = dashboard.agenda(snapshot, ListScope.TODAY)
+    return await _render_list(request, listing, _parse_item_id(selected), rail_snapshot=snapshot)
 
 
 @router.get("/inbox", response_class=HTMLResponse)
@@ -115,13 +163,24 @@ async def inbox_page(
     selected: SelectedItem = None,
 ) -> HTMLResponse:
     """收件箱：待确认的事务，同样按时间分组；可按紧急度筛选。"""
-    dashboard = get_context(request).dashboard
-    snapshot = await dashboard.snapshot()
+    context = get_context(request)
+    dashboard = context.dashboard
+    ui = await context.app_settings.get_ui_preferences()
+    # 只载入待确认（和所选紧急度）的事务，截断与总数都按收件箱自己的口径；聚焦板式右栏另要全部活跃事务
+    statuses = (ItemStatus.PENDING,)
+    rail_snapshot = None
+    if ui.layout == UiLayout.FOCUS:
+        snapshot, rail_snapshot = await dashboard.snapshot_with_full(statuses=statuses, urgency=urgency)
+    else:
+        snapshot = await dashboard.snapshot(statuses=statuses, urgency=urgency)
     listing = dashboard.agenda(snapshot, ListScope.INBOX, urgency)
-    return await _render_list(request, listing, snapshot, selected, {"urgency": urgency, "urgencies": list(Urgency)})
+    extra = {"urgency": urgency, "urgencies": list(Urgency)}
+    return await _render_list(
+        request, listing, _parse_item_id(selected), extra, ui=ui, snapshot=snapshot, rail_snapshot=rail_snapshot
+    )
 
 
-@router.get("/items", response_class=HTMLResponse)
+@router.get("/items", response_class=HTMLResponse, response_model=None)
 async def item_list(
     request: Request,
     status: Annotated[ItemStatus | None, Query()] = None,
@@ -129,26 +188,32 @@ async def item_list(
     page: PageNumber = 1,
     page_size: PageSize = DEFAULT_PAGE_SIZE,
     selected: SelectedItem = None,
-) -> HTMLResponse:
-    """全部事务：按状态筛选、白名单字段排序、分页。"""
-    dashboard = get_context(request).dashboard
+) -> HTMLResponse | RedirectResponse:
+    """全部事务：按状态筛选、白名单字段排序、分页。页码超过总页数时重定向到最后一页。"""
     statuses = (status,) if status is not None else ()
-    listing = await dashboard.paged(ListScope.ITEMS, ItemQuery(statuses, sort, page, page_size))
+    listing, ui, snapshot = await _paged_list(request, ListScope.ITEMS, ItemQuery(statuses, sort, page, page_size))
+    params = {"status": status, "sort": sort, "page_size": page_size}
+    redirect_response = _last_page_redirect(ITEMS_PATH, listing, params)
+    if redirect_response is not None:
+        return redirect_response
     extra = {"status": status, "sort": sort, "statuses": list(ItemStatus), "sorts": list(ItemSortField)}
-    return await _render_list(request, listing, await dashboard.snapshot(), selected, extra)
+    return await _render_list(request, listing, _parse_item_id(selected), extra, ui=ui, rail_snapshot=snapshot)
 
 
-@router.get("/archive", response_class=HTMLResponse)
+@router.get("/archive", response_class=HTMLResponse, response_model=None)
 async def archive_page(
     request: Request,
     page: PageNumber = 1,
     page_size: PageSize = DEFAULT_PAGE_SIZE,
     selected: SelectedItem = None,
-) -> HTMLResponse:
-    """已归档：已忽略与已过期的事务，分页。"""
-    dashboard = get_context(request).dashboard
-    listing = await dashboard.paged(ListScope.ARCHIVE, ItemQuery((), ItemSortField.CREATED, page, page_size))
-    return await _render_list(request, listing, await dashboard.snapshot(), selected)
+) -> HTMLResponse | RedirectResponse:
+    """已归档：已忽略与已过期的事务，分页。页码超过总页数时重定向到最后一页。"""
+    query = ItemQuery((), ItemSortField.CREATED, page, page_size)
+    listing, ui, snapshot = await _paged_list(request, ListScope.ARCHIVE, query)
+    redirect_response = _last_page_redirect(ARCHIVE_PATH, listing, {"page_size": page_size})
+    if redirect_response is not None:
+        return redirect_response
+    return await _render_list(request, listing, _parse_item_id(selected), ui=ui, rail_snapshot=snapshot)
 
 
 @router.get("/search", response_class=HTMLResponse)

@@ -17,7 +17,8 @@
         <h1 class="page-title focus-title">{{ scope | scope_label }}</h1>
         <p class="page-subtitle focus-subtitle numeric">
           {%- if scope == 'today' -%}
-            {% set due_count = listing.sections | selectattr('bucket', 'in', ['overdue', 'today']) | map(attribute='views') | map('length') | sum %}
+            {# 用导航计数（COUNT 统计），列表被截断时也是真实数量 #}
+            {% set due_count = nav_counts.today if nav_counts is defined else 0 %}
             {% if today_cell %}{{ today_cell.day.month }}月{{ today_cell.day.day }}日 周{{ today_cell.weekday_text }} · {% endif %}{% if due_count %}{{ due_count }} 件事需要你处理{% else %}今天没有需要处理的事{% endif %}
           {%- elif scope == 'inbox' -%}
             {{ listing.total }} 件待确认{% if urgency %} · 只看{{ urgency | label }}{% endif %}
@@ -60,6 +61,10 @@
         <button type="submit" class="pk-btn" data-variant="outline" data-size="sm" data-js-hidden>排序</button>
       </form>
     </div>
+    {% endif %}
+
+    {% if listing.is_truncated %}
+    <p class="list-truncated" role="note">仅显示最紧迫的前 {{ listing.views | length }} 条，共 {{ listing.total }} 条。</p>
     {% endif %}
 
     {% if listing.is_grouped %}

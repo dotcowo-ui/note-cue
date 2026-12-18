@@ -175,8 +175,10 @@ async def test_items_filters_sort_and_pager(focus_web) -> None:
     assert '<input type="hidden" name="status" value="ignored">' in filtered
     assert '<option value="start" selected>' in filtered
     assert _rows(filtered) == [_row_of(filtered, ids["ignored"])]
-    empty = (await client.get("/items?status=expired&page=2")).text
-    assert 'class="empty-state"' in empty and not _rows(empty)
+    # 页码超过总页数：重定向到最后一页
+    beyond = await client.get("/items?status=expired&page=2")
+    assert beyond.status_code == 303
+    assert beyond.headers["location"] == "/items?status=expired&sort=created&page_size=20&page=1"
 
 
 async def test_archive_has_badges_instead_of_checks(focus_web) -> None:

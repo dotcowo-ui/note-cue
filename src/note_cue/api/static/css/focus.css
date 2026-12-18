@@ -15,6 +15,8 @@
 .focus-subtitle { font-size: var(--text-base); }
 .focus-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-gap); }
 .focus-filter { max-width: 100%; overflow-x: auto; }
+/* 活跃事务多于载入上限时的提示 */
+.list-truncated { margin: 0; font-size: var(--text-sm); color: var(--muted-foreground); }
 .focus-sort { display: flex; align-items: center; gap: var(--space-2); }
 .focus-sort .pk-select { width: 9.5rem; }
 

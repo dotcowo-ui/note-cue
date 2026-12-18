@@ -245,10 +245,10 @@ async def test_selected_item_in_triage(board) -> None:
     assert f'action="/items/{first}/feedback"' in default
     selected = (await client.get(f"/today?item={chosen}")).text
     assert f'action="/items/{chosen}/feedback"' in selected and f'action="/items/{first}/feedback"' not in selected
-    # 不在当前列表里的 id 回到第一条；非法 id 拒绝
-    assert f'action="/items/{first}/feedback"' in (await client.get("/today?item=999999")).text
-    assert (await client.get("/today?item=0")).status_code == 422
-    assert (await client.get("/today?item=abc")).status_code == 422
+    # 不在当前列表里的 id、非法 id（非数字、0、负数、超大）都当作没有选中，回到第一条
+    for bad in ("999999", "0", "abc", "-1", "99999999999999999999", "1e3", " 1"):
+        response = await client.get("/today", params={"item": bad})
+        assert response.status_code == 200 and f'action="/items/{first}/feedback"' in response.text, bad
     await _set_layout(context, UiLayout.FOCUS)
     assert (await client.get(f"/today?item={chosen}")).status_code == 200
 

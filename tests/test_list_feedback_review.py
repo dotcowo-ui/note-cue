@@ -3,21 +3,24 @@
 import asyncio
 import re
 import secrets
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import event
 
 from note_cue.api.app import create_app
 from note_cue.app_context import build_context
-from note_cue.clock import now_millis, to_local
+from note_cue.clock import from_local, now_millis, to_local
 from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus, UpsertChange, Urgency
 from note_cue.consts.time_consts import MILLIS_PER_DAY, MILLIS_PER_HOUR
 from note_cue.consts.web_consts import HomePage, ItemSortField, UiLayout
 from note_cue.dao import feedback_dao, item_dao
 from note_cue.dao.item_dao import ItemQuery
 from note_cue.model.orm import Base, Feedback, NoticeItem
-from note_cue.service.agenda import build_view, detail_week, format_moment
+from note_cue.service import dashboard_service
+from note_cue.service.agenda import build_view, detail_week, format_moment, local_midnight
 from note_cue.service.errors import ItemNotFoundError
 from note_cue.service.item_service import ItemService
 from note_cue.service.settings_service import UiPreferences
@@ -29,6 +32,7 @@ FINGERPRINT_BYTES = 8
 PAGE_SIZE = 20
 CONCURRENT_PAIRS = 10
 REPEAT_TIMES = 3
+AGENDA_LIMIT = 3
 CONFIRMED_EXPIRED_TEXT = "已确认相关"
 
 
@@ -261,3 +265,61 @@ async def test_handled_items_hide_redundant_buttons(web, layout: UiLayout) -> No
     archive = (await client.get(f"/archive?item={expired}")).text
     assert CONFIRMED_EXPIRED_TEXT in archive
     assert _feedback_forms(archive, expired) <= {FeedbackVerdict.IRRELEVANT.value}
+
+
+# ---- C-3 活跃事务超过上限时按紧迫度截断；P-2 侧栏计数用 COUNT ----
+
+
+def _nav_count(page: str, path: str) -> int:
+    match = re.search(rf'href="{path}"[^>]*>.*?(?:nav-count numeric">(\d+)<|</a>)', page, re.S)
+    assert match, path
+    return int(match.group(1) or 0)
+
+
+@pytest.mark.parametrize("layout", list(UiLayout))
+async def test_truncated_agenda_keeps_most_urgent(web, monkeypatch: pytest.MonkeyPatch, layout: UiLayout) -> None:
+    client, context = web
+    monkeypatch.setattr(dashboard_service, "MAX_AGENDA_ITEMS", AGENDA_LIMIT)
+    await context.app_settings.update_ui_preferences(UiPreferences(layout, HomePage.TODAY, False))
+    now = now_millis()
+    midnight = from_local(local_midnight(to_local(now, TZ).date() + timedelta(days=1), TZ), TZ)
+    # 最早创建（id 最小）的那条最紧迫：今天稍后开始；其余在之后几天或没有时间
+    items = [_item("最紧迫的事", now, start_at=now + (midnight - now) // 2)]
+    items += [_item(f"之后第{offset}天", now, start_at=now + offset * MILLIS_PER_DAY) for offset in range(2, 6)]
+    items += [_item(f"无时间{index}", now) for index in range(2)]
+    await _add(context, *items)
+    total = len(items)
+    today = (await client.get("/today")).text
+    assert "最紧迫的事" in today and "之后第2天" in today
+    assert f"仅显示最紧迫的前 {AGENDA_LIMIT} 条" in today
+    assert _nav_count(today, "/today") == 1 and _nav_count(today, "/inbox") == total
+    inbox = (await client.get("/inbox")).text
+    assert f"仅显示最紧迫的前 {AGENDA_LIMIT} 条" in inbox and "最紧迫的事" in inbox
+    if layout == UiLayout.FOCUS:
+        assert f"{total} 件待确认" in inbox
+    else:
+        assert f'title="共 {total} 条"' in inbox
+    # 不触顶时没有提示
+    monkeypatch.setattr(dashboard_service, "MAX_AGENDA_ITEMS", total)
+    assert "仅显示最紧迫" not in (await client.get("/today")).text
+
+
+async def test_pages_without_lists_skip_item_queries(web) -> None:
+    client, context = web
+    now = now_millis()
+    await _add(context, _item("待确认", now, start_at=now + MILLIS_PER_DAY), _item("无时间", now))
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, execution_context, executemany) -> None:
+        statements.append(statement)
+
+    event.listen(context.engine.sync_engine, "before_cursor_execute", record)
+    try:
+        for path in ("/settings", "/search", "/groups", "/qq"):
+            statements.clear()
+            page = (await client.get(path)).text
+            # 侧栏计数照常显示，但只用 COUNT，不载入整行事务
+            assert _nav_count(page, "/inbox") == 2, path
+            assert not [sql for sql in statements if "notice_item.source_text" in sql], path
+    finally:
+        event.remove(context.engine.sync_engine, "before_cursor_execute", record)

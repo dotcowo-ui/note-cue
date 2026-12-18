@@ -310,31 +310,108 @@ async def list_calendar_items(session: AsyncSession, min_confidence: float) -> l
     return list(await session.scalars(statement))
 
 
-@wrap_dao_errors
-async def list_active(session: AsyncSession, limit: int) -> list[NoticeItem]:
-    """列出活跃（待确认、已确认）事务，新的在前。"""
-    statement = select(NoticeItem).where(NoticeItem.status.in_(ACTIVE_STATUSES)).order_by(NoticeItem.id.desc())
-    return list(await session.scalars(statement.limit(limit)))
+def _active_where(statuses: Sequence[str], urgency: str | None) -> list[ColumnElement[bool]]:
+    conditions = [NoticeItem.status.in_(statuses)]
+    if urgency is not None:
+        conditions.append(NoticeItem.urgency == urgency)
+    return conditions
+
+
+def _earliest_time() -> ColumnElement[int]:
+    """开始与截止里较早的那个（只有一个时取那一个，都没有为 NULL）。SQLite 的两参 min 遇 NULL 得 NULL，先各自补齐。"""
+    return func.min(
+        func.coalesce(NoticeItem.start_at, NoticeItem.deadline_at),
+        func.coalesce(NoticeItem.deadline_at, NoticeItem.start_at),
+    )
 
 
 @wrap_dao_errors
-async def list_recent_expired_unhandled(session: AsyncSession, time_after: int, limit: int) -> list[NoticeItem]:
+async def list_active(
+    session: AsyncSession,
+    limit: int,
+    *,
+    statuses: Sequence[str] = ACTIVE_STATUSES,
+    urgency: str | None = None,
+) -> list[NoticeItem]:
+    """列出活跃事务，按时间紧迫度取前 ``limit`` 条：时间早的在前，没有时间的最后，同序时新的在前。
+
+    Args:
+        statuses: 只看这些状态，缺省为活跃（待确认、已确认）。
+        urgency: 只看某个紧急度；None 表示不限。
+    """
+    earliest = _earliest_time()
+    statement = (
+        select(NoticeItem)
+        .where(*_active_where(statuses, urgency))
+        .order_by(earliest.is_(None), earliest, NoticeItem.id.desc())
+        .limit(limit)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def count_active(
+    session: AsyncSession, *, statuses: Sequence[str] = ACTIVE_STATUSES, urgency: str | None = None
+) -> int:
+    """活跃事务总数，条件同 ``list_active``（不受条数上限影响）。"""
+    statement = select(func.count()).select_from(NoticeItem).where(*_active_where(statuses, urgency))
+    return int(await session.scalar(statement) or 0)
+
+
+@wrap_dao_errors
+async def count_due_by(session: AsyncSession, now: int, until: int) -> int:
+    """锚点不晚于 ``until`` 的活跃事务数：还有时间落在 [now, until) 内，或时间已全部过去。
+
+    与看板「今天」页里归入「已逾期」「今天」两个分组的活跃事务同口径（``until`` 取明天零点）。
+    """
+    is_upcoming_soon = or_(
+        NoticeItem.start_at.between(now, until - 1),
+        NoticeItem.deadline_at.between(now, until - 1),
+    )
+    statement = (
+        select(func.count())
+        .select_from(NoticeItem)
+        .where(or_(is_upcoming_soon, _all_times_before(now)), NoticeItem.status.in_(ACTIVE_STATUSES))
+    )
+    return int(await session.scalar(statement) or 0)
+
+
+def _expired_unhandled_where(time_after: int, urgency: str | None) -> list[ColumnElement[bool]]:
+    conditions = [
+        NoticeItem.status == ItemStatus.EXPIRED,
+        or_(NoticeItem.start_at >= time_after, NoticeItem.deadline_at >= time_after),
+        ~_has_feedback(),
+    ]
+    if urgency is not None:
+        conditions.append(NoticeItem.urgency == urgency)
+    return conditions
+
+
+@wrap_dao_errors
+async def list_recent_expired_unhandled(
+    session: AsyncSession, time_after: int, limit: int, *, urgency: str | None = None
+) -> list[NoticeItem]:
     """列出自动过期、且从未收到过人工反馈的事务：开始或截止时间不早于 ``time_after``。
 
     这些是「时间到了但你一直没处理」的事务，看板把它们显示为已逾期。
+
+    Args:
+        urgency: 只看某个紧急度；None 表示不限。
     """
-    has_feedback = _has_feedback()
     statement = (
         select(NoticeItem)
-        .where(
-            NoticeItem.status == ItemStatus.EXPIRED,
-            or_(NoticeItem.start_at >= time_after, NoticeItem.deadline_at >= time_after),
-            ~has_feedback,
-        )
+        .where(*_expired_unhandled_where(time_after, urgency))
         .order_by(NoticeItem.id.desc())
         .limit(limit)
     )
     return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def count_recent_expired_unhandled(session: AsyncSession, time_after: int, *, urgency: str | None = None) -> int:
+    """``list_recent_expired_unhandled`` 同口径的总数（不受条数上限影响）。"""
+    statement = select(func.count()).select_from(NoticeItem).where(*_expired_unhandled_where(time_after, urgency))
+    return int(await session.scalar(statement) or 0)
 
 
 @wrap_dao_errors
