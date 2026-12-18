@@ -1,7 +1,6 @@
 """消息接入：把 OneBot 群消息、历史消息、群公告解析、预筛后落库，并维护群列表与同步进度。"""
 
 import asyncio
-import contextlib
 import html
 import logging
 from collections import deque
@@ -246,14 +245,23 @@ class IngestService:
             return succeeded
 
     async def close(self) -> None:
-        """停止后台重试任务（关闭应用或测试结束时调用）。"""
+        """关闭应用时调用，须在数据库引擎释放之前：停止后台重试任务，再把重试队列里剩下的消息做最后一次落库。
+
+        仍写不进去的只记一条带条数的告警（不带内容），由下次启动后的补漏取回。
+        """
         task = self._retry_task
         self._retry_task = None
-        if task is None or task.done():
+        if task is not None and not task.done():
+            task.cancel()
+            # 只等后台任务结束、不取它的结果：它被取消是预期的；若是调用方自己被取消，wait 会照常抛出
+            await asyncio.wait([task])
+        if not self._retry_queue:
             return
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        pending = len(self._retry_queue)
+        unsaved = pending - await self.retry_failed()
+        self._retry_queue.clear()
+        if unsaved:
+            logger.warning("store message failed at shutdown, unsaved=%d, next backfill will recover them", unsaved)
 
     async def get_last_message_seq(self, group_id: int) -> int:
         """某个群已同步到的最大消息序号（同步游标）；没有记录时为 0。"""

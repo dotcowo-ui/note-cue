@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from sqlalchemy import select, text
 
+from note_cue.app_context import build_context
 from note_cue.clock import now_millis
 from note_cue.consts.message_consts import PrefilterResult
 from note_cue.consts.onebot_consts import (
@@ -32,6 +33,8 @@ from note_cue.service.ingest_service import IngestService
 from note_cue.service.record_store import RecordStore
 from note_cue.service.sync_service import SyncService
 from tests.conftest import CLASS_GROUP, NOTICE_GROUP, SELF_ID
+from tests.fakes import ScriptedCompleter
+from tests.test_web import _settings as _web_settings
 
 SENDER_QQ = 812345678
 SENDER_NAME = "测试昵称甲"
@@ -450,3 +453,60 @@ def test_record_file_is_owner_only(tmp_path) -> None:
     finally:
         os.umask(previous)
     assert stat.S_IMODE(path.stat().st_mode) & PERMISSION_BITS == OWNER_MODE
+
+
+# ---------- 关闭应用：停止后台重试并做最后一次落库 ----------
+
+
+async def _context_with_pending_retry(tmp_path: Path, monkeypatch, fail_times: int):
+    """建好应用上下文并让一条实时消息落库失败进重试队列；后台重试间隔拉长，只能由 close() 处理。"""
+    monkeypatch.setattr(ingest_module, "INGEST_RETRY_DELAY_SECONDS", 3600.0)
+    context = build_context(_web_settings(tmp_path), completer=ScriptedCompleter([]), notifiers=[])
+    async with context.engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    context.ingest.self_id = SELF_ID
+    original = raw_message_dao.insert_ignore_duplicate
+    failures = {"left": fail_times}
+
+    async def flaky_insert(session, values):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise DAOError("insert_ignore_duplicate failed")
+        return await original(session, values)
+
+    monkeypatch.setattr(raw_message_dao, "insert_ignore_duplicate", flaky_insert)
+    assert await context.ingest.ingest_event(_history(1)[0]) is None
+    assert context.ingest.retry_backlog == 1
+    return context
+
+
+async def test_context_close_flushes_retry_queue(tmp_path, monkeypatch) -> None:
+    context = await _context_with_pending_retry(tmp_path, monkeypatch, fail_times=1)
+    retry_task = context.ingest._retry_task
+    assert retry_task is not None and not retry_task.done()
+    count_engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / 'web.db'}")
+    await context.close()
+    assert retry_task.done()
+    assert context.ingest.retry_backlog == 0
+    try:
+        async with count_engine.connect() as connection:
+            stored = (await connection.execute(text("SELECT count(*) FROM raw_message"))).scalar_one()
+    finally:
+        await count_engine.dispose()
+    assert stored == 1
+
+
+async def test_context_close_warns_when_final_store_fails(tmp_path, monkeypatch, caplog) -> None:
+    context = await _context_with_pending_retry(tmp_path, monkeypatch, fail_times=2)
+    retry_task = context.ingest._retry_task
+    with caplog.at_level(logging.WARNING):
+        await context.close()
+    assert retry_task is not None and retry_task.done()
+    assert "unsaved=1" in caplog.text
+    assert SENDER_NAME not in caplog.text and str(SENDER_QQ) not in caplog.text
+
+
+async def test_context_close_without_pending_work(tmp_path) -> None:
+    context = build_context(_web_settings(tmp_path), completer=ScriptedCompleter([]), notifiers=[])
+    await context.close()
+    assert context.ingest._retry_task is None

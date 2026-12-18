@@ -107,6 +107,7 @@ def build_context(
 
     window_millis = settings.aggregate_window_seconds * MILLIS_PER_SECOND
     ingest = IngestService(session_factory, profile, groups_config, window_millis)
+    closers.append(ingest.close)
     sync = SyncService(ingest)
     app_settings = SettingsService(session_factory, settings, SecretBox(settings.session_secret.get_secret_value()))
     if completer is None:
