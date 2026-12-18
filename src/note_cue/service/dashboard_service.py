@@ -56,6 +56,8 @@ class ItemDetail:
     notifications: list[NotificationLog]
     group_names: dict[int, str]
     """群号到群名，来源消息展示用。"""
+    view: ItemView
+    """与列表页同口径的展示数据（相对时间、语气、锚点是否截止时间、是否已逾期）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +127,14 @@ class GroupView:
 def _flat_page(scope: ListScope, views: list[ItemView], total: int, page: int, page_size: int) -> ListPage:
     page_count = max(1, (total + page_size - 1) // page_size)
     return ListPage(scope, [AgendaSection(None, views)], total, page, page_count)
+
+
+def _is_overdue(item: NoticeItem, *, has_feedback: bool, now: int) -> bool:
+    """与 ``item_dao.list_recent_expired_unhandled`` 同口径：自动过期、从未反馈、开始或截止时间在回看窗口内。"""
+    if item.status != ItemStatus.EXPIRED or has_feedback:
+        return False
+    overdue_after = now - OVERDUE_LOOKBACK_DAYS * MILLIS_PER_DAY
+    return any(value is not None and value >= overdue_after for value in (item.start_at, item.deadline_at))
 
 
 def _bar_level(count: int, busiest: int) -> int:
@@ -215,6 +225,7 @@ class DashboardService:
         Raises:
             ItemNotFoundError: 事务不存在。
         """
+        now = now_millis()
         async with self._session_factory() as session:
             item = await item_dao.get_item_with_sources(session, item_id)
             if item is None:
@@ -222,7 +233,10 @@ class DashboardService:
             feedbacks = await feedback_dao.list_for_item(session, item_id)
             notifications = await notification_dao.list_for_item(session, item_id)
             group_names = await group_dao.get_group_names(session)
-        return ItemDetail(item, feedbacks, notifications, group_names)
+            labels = await group_dao.get_group_labels(session)
+        is_overdue = _is_overdue(item, has_feedback=bool(feedbacks), now=now)
+        view = build_view(item, now, self._tz, labels, is_overdue=is_overdue)
+        return ItemDetail(item, feedbacks, notifications, group_names, view)
 
     async def list_groups(self) -> list[GroupView]:
         """列出全部群，带最近几天的消息量与整理出的事务数。"""
