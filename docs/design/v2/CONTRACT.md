@@ -17,34 +17,38 @@
 
 | 路由 | 模板 | 主要变量 |
 |---|---|---|
-| `/today` `/inbox` `/items` `/archive` | 聚焦板式 `lists/focus.html`；分诊板式 `lists/triage.html` | `listing` `scope`；聚焦另有 `rail` `stats`；分诊另有 `detail`；收件箱有 `urgency` `urgencies`；全部事务有 `status` `sort` `statuses` `sorts` |
+| `/today` `/inbox` `/items` `/archive` | 聚焦板式 `lists/focus.html`；分诊板式 `lists/triage.html` | `listing` `scope`；聚焦另有 `rail` `stats`；分诊另有 `detail`；收件箱有 `urgency` `urgencies`；全部事务有 `status` `sort` `statuses` `sorts`。`/items` `/archive` 页码超过总页数时 303 到最后一页 |
 | `/items/{id}` | `item_detail.html`（内容在 `_item_detail.html`） | `detail` |
 | `/calendar?view=&date=` | `calendar.html` | `calendar` `views` |
 | `/search?q=` | `search.html` | `listing` `keyword` |
 | `/groups` | `groups.html` | `groups`（`GroupView` 列表）`tiers` |
 | `/settings?tab=` | `settings.html` | `tab` `tabs` `ui` `layouts` `homes` 及原有变量 |
-| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`）；`return_to=calendar` 时可另带 `return_view`（`CalendarView`）和 `return_date`（ISO 日期，同 `/calendar` 的 `date`），回到 `/calendar?view=…&date=…`，非法值 422 |
+| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`）；`return_to=calendar` 时可另带 `return_view`（`CalendarView`）和 `return_date`（ISO 日期，同 `/calendar` 的 `date`），回到 `/calendar?view=…&date=…`，非法值 422。回到列表页时可另带 `return_status`（`ItemStatus`）`return_sort`（`ItemSortField`）`return_page`（1–`MAX_PAGE_NUMBER`）`return_urgency`（`Urgency`）`return_item`（事务 id，分诊选中项），按去向只取 `RETURN_QUERY_KEYS` 里的那几个（`return_item` 只对四个列表页），校验后重新拼接，非法值 422。模板用 `_macros.return_fields` 生成这些字段 |
 | `POST /settings/appearance` | — | 表单字段 `layout`、`default_home`、`calendar_show_ignored` |
 
-每个页面都有 `ui`（`UiPreferences`）、`nav_counts`、`nav`、`onebot_connected`、`request`。分诊板式用 `?item=<id>` 指定右栏展开哪条，缺省是列表第一条。
+每个页面都有 `ui`（`UiPreferences`）、`nav_counts`、`nav`、`onebot_connected`、`request`。分诊板式用 `?item=<id>` 指定右栏展开哪条，缺省是列表第一条；不在列表里或不合法（非数字、0、负数、超大）都按没有选中处理，不报错。
+
+`nav_counts` 用 COUNT 统计（不载入事务）：`today` = 已逾期 + 锚点不晚于今天的活跃事务，`inbox` = 已逾期 + 待确认。传了快照的页面直接用快照里的计数。
 
 ## 数据结构
 
 都在 `src/note_cue/service/` 下，字段含义见各自的 docstring：
 
-- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`DetailDay`（`day` `weekday_text` `is_today` `is_anchor` `is_previous`：详情页周条的一天，`is_previous` 是改期前原定时间所在日）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
-- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`；`week`——锚点所在周（无锚点取本周）周一到周日 7 个 `DetailDay`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
+- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue` `is_confirmed_expired`——已过期且人工确认过相关）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`DetailDay`（`day` `weekday_text` `is_today` `is_anchor` `is_previous`：详情页周条的一天，`is_previous` 是改期前原定时间所在日，与现在时间相同的原定时间不算）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
+- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_truncated` `is_grouped` `views` `find()`；分组页被截断时 `total` 是真实总数、`views` 只含最紧迫的前若干条）、`BoardSnapshot`（`now` `views` `total` `counts` `is_truncated` `nav_counts()`；`DashboardService.snapshot(statuses=…, urgency=…)` 按时间紧迫度载入前 `MAX_AGENDA_ITEMS` 条活跃事务加已逾期）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `is_confirmed` `is_ignored`——决定是否显示「确认」「忽略」按钮，`view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`；`week`——锚点所在周（无锚点取本周）周一到周日 7 个 `DetailDay`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
 - `calendar_view_service.py`：`CalendarPage`（`view` `today` `days` `views` `pending` `previous_day` `next_day`）。
 - `model/orm.py::NoticeItem` 新增 `previous_start_at`、`previous_deadline_at`（最近一次改期前的时间，可空；旧数据为空，此时只显示「改期 N」）。
 
-「已逾期」分组里的事务状态是 `expired`（自动过期且从未有过反馈），`view.is_overdue` 为真；对它点「忽略」会变成 `ignored` 并从分组里消失。
+「已逾期」分组里的事务状态是 `expired`（自动过期且从未有过反馈），`view.is_overdue` 为真；对它点「忽略」会变成 `ignored` 并从分组里消失；点「确认」记一条相关反馈、状态保持 `expired`，从分组里消失进归档，列表与详情在状态胶囊旁显示「已确认相关」。
+
+反馈：确认 / 忽略用带条件的 UPDATE 写状态，并发时最终状态与最后一条反馈一致；状态没变（如对已确认的再点确认）不写反馈。已确认的事务不显示「确认」按钮，已忽略的不显示「忽略」按钮。过期扫描同样是条件 UPDATE，只动活跃事务。
 
 ## 模板工具
 
-- `_macros.html`（导入要 `with context`）：`csrf_field` `category_pill` `time_chip` `reschedule_pill` `reschedule_compare` `urgency_mark` `feedback_button` `day_dots` `pager` `empty_state`。
+- `_macros.html`（导入要 `with context`）：`csrf_field` `category_pill` `time_chip` `reschedule_pill` `reschedule_compare`（开始、截止分别比较，只输出变了的那项）`urgency_mark` `feedback_button` `return_fields` `day_dots` `pager` `empty_state`。
 - `_icons.html`：`icon(name)`、`badge(value)`。可用图标名见文件里的 `ICON_PATHS`。
 - 过滤器：`label` `kind_label` `sort_label` `bucket_label` `scope_label` `layout_label` `home_label` `badge_variant` `mask_id` `mask_email` `display_time`（`2026-12-18 14:00`）`moment`（`今天 14:00` / `12月18日 14:00`）`clock`（`14:00`）`short_time`（`12-18 14:00`）`input_time`。
-- 全局函数：`page_url(request, key=value, …)` 返回当前地址并替换查询参数（值为 `none` 表示去掉），`csrf_token(request)`。
+- 全局函数：`page_url(request, key=value, …)` 返回当前地址并替换查询参数（值为 `none` 表示去掉），`csrf_token(request)`；页面变量 `return_query(return_to)` 给出反馈表单要带回列表页的查询参数（`return_fields` 宏内部用）。
 - `base.html` 的块：`title` `styles` `scripts` `content` `content_class`（填 ` content-fill` 让内容区铺满整屏、自己管滚动）。
 
 ## 样式
