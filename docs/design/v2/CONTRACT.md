@@ -32,8 +32,8 @@
 
 都在 `src/note_cue/service/` 下，字段含义见各自的 docstring：
 
-- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
-- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
+- `agenda.py`：`ItemView`（`item` `anchor_at` `is_deadline_anchor` `bucket` `time_text` `relative_text` `tone` `group_label` `is_overdue`）、`AgendaSection`（`bucket` `views`）、`DayCell`（`day` `weekday_text` `is_today` `is_current_month` `categories` `count`）、`DetailDay`（`day` `weekday_text` `is_today` `is_anchor` `is_previous`：详情页周条的一天，`is_previous` 是改期前原定时间所在日）、`MonthView`（`title` `weeks`）、`RailView`（`next_view` `next_countdown` `week` `timeline` `month`）。
+- `dashboard_service.py`：`ListPage`（`scope` `sections` `total` `page` `page_count` `is_grouped` `views` `find()`）、`ItemDetail`（`item` `feedbacks` `notifications` `group_names` `view`——与列表同口径的 `ItemView`，详情页用它的 `relative_text` `tone` `is_deadline_anchor` `is_overdue`；`week`——锚点所在周（无锚点取本周）周一到周日 7 个 `DetailDay`）、`GroupView`（`group` `daily_counts` `bar_levels` `message_total` `item_count`）、`DashboardStats`、`NavCounts`。
 - `calendar_view_service.py`：`CalendarPage`（`view` `today` `days` `views` `pending` `previous_day` `next_day`）。
 - `model/orm.py::NoticeItem` 新增 `previous_start_at`、`previous_deadline_at`（最近一次改期前的时间，可空；旧数据为空，此时只显示「改期 N」）。
 
@@ -52,7 +52,14 @@
 - `css/app-tokens.css`：带 `data-category="meeting|deadline|exam|activity|schedule_change|notice|other"` 的元素可用 `var(--cat-color)` `var(--cat-bg)`；带 `data-tone="danger|accent|info|muted"` 的可用 `var(--tone-color)` `var(--tone-bg)`；另有 `--primary-soft` `--primary-softer` `--sidebar-width` `--rail-width`。
 - `css/shell.css`：外壳（侧边栏、`.content`、`.kbd`、`.icon-btn`）。
 - `css/components.css`：`.page-header` `.page-title` `.page-subtitle` `.page-actions` `.section-title` `.pill` `.chip` `.dot` `.day-dots` `.urgency-mark` `.reschedule-compare` `.bars` `.bar-h-N` `.empty-state` `.pager` `.split` `.stack` `.field-list` `.source-list` `.form-grid` `.form-field` `.form-actions` 等。
-- `<html>` 上有 `data-layout="focus|triage"`、`data-theme="light|dark"`、`data-theme-pref="light|dark|system"`、`data-accent`。
+- `<html>` 上有 `data-layout="focus|triage"`、`data-theme="light|dark"`、`data-theme-pref="light|dark|system"`、`data-accent`、`data-density="compact|comfortable|spacious"`。
+- **排列密度**（紧凑 / 适中 / 宽敞，默认适中）：存在浏览器 `localStorage` 的 `note-cue-density`，`theme-init.js` 首屏前写到 `<html data-density>`，非法或缺失时为 `comfortable`；无 JS 时按适中显示。`css/app-tokens.css` 按档给出四个间距 token，页面样式里的行距、间距一律用它们，不写死：
+  - `--space-row`：列表行、表格行的上下内边距；
+  - `--space-gap`：同一块内元素之间的间距；
+  - `--space-section`：分组 / 卡片之间的间距；
+  - `--space-card`：卡片内边距；
+  - 另有 `--row-min-height`（可点击行的最小高度，紧凑档 32px）和随密度变化的 `--content-padding`。
+- **切换入口**：任何带 `data-density-choice="compact|comfortable|spacious"` 的按钮都由 `app.js` 事件委托处理（切换、记住、给当前档加 `aria-pressed="true"`），不用自己写脚本。侧栏底部已有一组（`.density-switch`）；设置页「外观」标签里的三段式由 D 写标记，用 `<button type="button" data-density-choice="…">` 即可。CSS 里可用 `[data-density="compact"] [data-density-choice="compact"]` 这类选择器在 JS 运行前就高亮当前档。
 
 ## 文件归属
 

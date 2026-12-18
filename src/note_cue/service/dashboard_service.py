@@ -25,10 +25,12 @@ from note_cue.dao.llm_usage_dao import UsageSummary
 from note_cue.model.orm import Feedback, GroupInfo, NoticeItem, NotificationLog
 from note_cue.service.agenda import (
     AgendaSection,
+    DetailDay,
     ItemView,
     RailView,
     build_rail,
     build_view,
+    detail_week,
     group_into_sections,
     local_midnight,
 )
@@ -58,6 +60,8 @@ class ItemDetail:
     """群号到群名，来源消息展示用。"""
     view: ItemView
     """与列表页同口径的展示数据（相对时间、语气、锚点是否截止时间、是否已逾期）。"""
+    week: list[DetailDay]
+    """锚点所在周（没有锚点则本周）的七天，标出今天、锚点日、改期前的原定日。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +240,7 @@ class DashboardService:
             labels = await group_dao.get_group_labels(session)
         is_overdue = _is_overdue(item, has_feedback=bool(feedbacks), now=now)
         view = build_view(item, now, self._tz, labels, is_overdue=is_overdue)
-        return ItemDetail(item, feedbacks, notifications, group_names, view)
+        return ItemDetail(item, feedbacks, notifications, group_names, view, detail_week(view, now, self._tz))
 
     async def list_groups(self) -> list[GroupView]:
         """列出全部群，带最近几天的消息量与整理出的事务数。"""

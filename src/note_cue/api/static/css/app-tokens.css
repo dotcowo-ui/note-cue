@@ -26,7 +26,36 @@
   /* 版心与栏宽 */
   --sidebar-width: 220px;
   --rail-width: 300px;
+}
+
+/* 排列密度：紧凑 / 适中 / 宽敞，由 theme-init.js 写到 <html data-density>，默认适中。
+   ProtoKit 只有 --space-N 刻度、没有密度 token，这里从刻度派生四个间距：
+   --space-row 列表行与表格行的上下内边距；--space-gap 同一块内元素之间；
+   --space-section 分组 / 卡片之间；--space-card 卡片内边距。
+   --row-min-height 是可点击行的最小高度，紧凑档也不低于 32px，免得点不准。 */
+:root, [data-density="comfortable"] {
+  --space-row: var(--space-2);
+  --space-gap: var(--space-3);
+  --space-section: var(--space-4);
+  --space-card: var(--space-6);
+  --row-min-height: 2.25rem;
   --content-padding: var(--space-6);
+}
+[data-density="compact"] {
+  --space-row: var(--space-1-5);
+  --space-gap: var(--space-2);
+  --space-section: var(--space-3);
+  --space-card: var(--space-4);
+  --row-min-height: 2rem;
+  --content-padding: var(--space-4);
+}
+[data-density="spacious"] {
+  --space-row: var(--space-3);
+  --space-gap: var(--space-4);
+  --space-section: var(--space-6);
+  --space-card: var(--space-8);
+  --row-min-height: 2.75rem;
+  --content-padding: var(--space-8);
 }
 [data-theme="dark"] {
   --cat-l: 0.8;
