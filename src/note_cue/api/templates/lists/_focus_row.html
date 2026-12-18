@@ -1,7 +1,7 @@
 {# 聚焦板式的一行事务，列表页与搜索页共用。导入要带上下文（里面用到 request 生成 CSRF token）：
    {% from "lists/_focus_row.html" import focus_row with context %}
    参数：view (ItemView)；return_to (ReturnTo 的值)；show_check 是否显示左侧勾选框；show_status 是否显示状态徽章。 #}
-{% from "_macros.html" import csrf_field, category_pill, time_chip, reschedule_pill with context %}
+{% from "_macros.html" import csrf_field, category_pill, time_chip, reschedule_pill, return_fields with context %}
 {% from "_icons.html" import icon, badge %}
 
 {# 文字按钮式的反馈表单（行尾悬停出现的「确认」「忽略」）。 #}
@@ -9,7 +9,7 @@
 <form method="post" action="/items/{{ item.id }}/feedback" class="row-action-form">
   {{ csrf_field() }}
   <input type="hidden" name="verdict" value="{{ verdict }}">
-  <input type="hidden" name="return_to" value="{{ return_to }}">
+  {{ return_fields(return_to) }}
   <button type="submit" class="row-action" data-verdict="{{ verdict }}"><span class="visually-hidden">{{ item.title }}：</span>{{ text }}</button>
 </form>
 {%- endmacro %}
@@ -26,7 +26,7 @@
     <form method="post" action="/items/{{ item.id }}/feedback" class="check-form">
       {{ csrf_field() }}
       <input type="hidden" name="verdict" value="relevant">
-      <input type="hidden" name="return_to" value="{{ return_to }}">
+      {{ return_fields(return_to) }}
       <button type="submit" class="check" title="确认" aria-label="确认：{{ item.title }}">{{ icon('check') }}</button>
     </form>
     {% endif %}

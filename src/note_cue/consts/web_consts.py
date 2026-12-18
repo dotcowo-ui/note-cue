@@ -140,6 +140,10 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_PAGE_NUMBER = 10_000
 MAX_PASSWORD_LENGTH = 256
+MAX_CSRF_FIELD_LENGTH = 256
+"""CSRF 表单字段的长度上限；token 由 ``CSRF_TOKEN_BYTES`` 字节编码而来，远短于此，超长直接拒绝。"""
+MAX_FEEDBACK_FIELD_LENGTH = 256
+"""反馈表单里纠正字段进入 ``CorrectionForm`` 细校验之前的粗上限（各字段的精确上限见 ``api/forms.py``）。"""
 
 DEFAULT_UI_LAYOUT = UiLayout.FOCUS
 DEFAULT_HOME_PAGE = HomePage.TODAY
@@ -162,6 +166,15 @@ RETURN_PATHS: dict[ReturnTo, str] = {
     ReturnTo.CALENDAR: "/calendar",
 }
 """``ReturnTo.DETAIL`` 不在表里：它回到该事务自己的详情页。"""
+RETURN_QUERY_KEYS: dict[ReturnTo, tuple[str, ...]] = {
+    ReturnTo.ITEMS: ("status", "sort", "page"),
+    ReturnTo.ARCHIVE: ("page",),
+    ReturnTo.INBOX: ("urgency",),
+}
+"""反馈后回到列表页时可以带回去的查询参数（白名单）。表单字段名为 ``return_`` 加参数名，服务端校验后重新拼接。"""
+RETURN_ITEM_TARGETS: frozenset[ReturnTo] = frozenset({ReturnTo.TODAY, ReturnTo.INBOX, ReturnTo.ITEMS, ReturnTo.ARCHIVE})
+"""可以带回分诊板式选中项（``item`` 参数）的去向。"""
+RETURN_ITEM_KEY = "item"
 
 MAX_AGENDA_ITEMS = 500
 """「今天」「收件箱」一次最多载入的活跃事务数；个人使用远到不了这个量，只是防止无界查询。"""

@@ -30,11 +30,14 @@ from note_cue.consts.web_consts import (
     DEFAULT_PAGE_SIZE,
     HOME_PATHS,
     ISO_DATE_LENGTH,
+    MAX_FEEDBACK_FIELD_LENGTH,
     MAX_PAGE_NUMBER,
     MAX_PAGE_SIZE,
-    MAX_PASSWORD_LENGTH,
     MAX_SEARCH_LENGTH,
+    RETURN_ITEM_KEY,
+    RETURN_ITEM_TARGETS,
     RETURN_PATHS,
+    RETURN_QUERY_KEYS,
     CalendarView,
     ItemSortField,
     ListScope,
@@ -67,7 +70,7 @@ PAGE_PARAM = "page"
 PageNumber = Annotated[int, Query(ge=1, le=MAX_PAGE_NUMBER)]
 PageSize = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)]
 ItemId = Annotated[int, Path(ge=1, le=MAX_ITEM_ID)]
-FeedbackText = Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)]
+FeedbackText = Annotated[str, Form(max_length=MAX_FEEDBACK_FIELD_LENGTH)]
 
 
 def _parse_item_id(raw: str | None) -> int | None:
@@ -252,13 +255,31 @@ async def submit_feedback(
     action_required: FeedbackText = "",
     return_view: Annotated[CalendarView | None, Form()] = None,
     return_date: Annotated[str, Form(max_length=ISO_DATE_LENGTH)] = "",
+    return_status: Annotated[ItemStatus | None, Form()] = None,
+    return_sort: Annotated[ItemSortField | None, Form()] = None,
+    return_page: Annotated[int | None, Form(ge=1, le=MAX_PAGE_NUMBER)] = None,
+    return_urgency: Annotated[Urgency | None, Form()] = None,
+    return_item: Annotated[int | None, Form(ge=1, le=MAX_ITEM_ID)] = None,
 ) -> Response:
     """提交反馈：相关 / 无关 / 纠正字段。完成后回到 ``return_to`` 指定的页面（白名单）。
 
     ``return_to`` 为日历时，可带 ``return_view``（日历视图）与 ``return_date``（ISO 日期，同 ``/calendar`` 的
     ``date`` 参数）回到原来那一周；其它去向忽略这两个字段。日期不合法返回 422。
+
+    回到列表页时可带 ``return_status`` ``return_sort`` ``return_page`` ``return_urgency``（按去向取
+    ``RETURN_QUERY_KEYS`` 里的那几个）与 ``return_item``（分诊板式选中项），各自按类型与范围校验，
+    不合法返回 422；跳转地址只由校验后的值重新拼出，不会出现站外地址。
     """
     verify_csrf(request, csrf)
+    list_values: dict[str, object | None] = {
+        "status": return_status,
+        "sort": return_sort,
+        "page": return_page,
+        "urgency": return_urgency,
+    }
+    query = {key: str(list_values[key]) for key in RETURN_QUERY_KEYS.get(return_to, ()) if list_values[key]}
+    if return_item is not None and return_to in RETURN_ITEM_TARGETS:
+        query[RETURN_ITEM_KEY] = str(return_item)
     calendar_query: dict[str, str] = {}
     if return_to == ReturnTo.CALENDAR:
         if return_view is not None:
@@ -290,4 +311,5 @@ async def submit_feedback(
     except ItemNotFoundError:
         return await render_page(request, "error.html", {"message": "事务不存在"}, HTTP_NOT_FOUND)
     target = RETURN_PATHS.get(return_to, f"/items/{item_id}")
-    return redirect(f"{target}?{urlencode(calendar_query)}" if calendar_query else target)
+    query.update(calendar_query)
+    return redirect(f"{target}?{urlencode(query)}" if query else target)

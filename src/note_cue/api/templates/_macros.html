@@ -39,12 +39,24 @@
 {% endif %}
 {%- endmacro %}
 
-{# 一键反馈按钮（确认 / 忽略）。return_to 取 ReturnTo 的值，决定提交后回到哪个页面。 #}
-{% macro feedback_button(item_id, verdict, return_to, text, variant='', size='sm', hotkey='') -%}
+{# 反馈表单的去向字段：return_to（ReturnTo 的值），加上当前列表页地址里白名单内的查询参数
+   （见 render.return_query，提交时服务端逐个校验后重新拼接）；return_item 给出时带上分诊板式的选中项。 #}
+{% macro return_fields(return_to, return_item=none) -%}
+<input type="hidden" name="return_to" value="{{ return_to }}">
+{%- for key, value in return_query(return_to).items() %}
+<input type="hidden" name="return_{{ key }}" value="{{ value }}">
+{%- endfor %}
+{%- if return_item %}
+<input type="hidden" name="return_item" value="{{ return_item }}">
+{%- endif %}
+{%- endmacro %}
+
+{# 一键反馈按钮（确认 / 忽略）。return_to 取 ReturnTo 的值，决定提交后回到哪个页面；return_item 见 return_fields。 #}
+{% macro feedback_button(item_id, verdict, return_to, text, variant='', size='sm', hotkey='', return_item=none) -%}
 <form method="post" action="/items/{{ item_id }}/feedback" class="inline-form" {% if hotkey %}data-hotkey="{{ hotkey }}"{% endif %}>
   {{ csrf_field() }}
   <input type="hidden" name="verdict" value="{{ verdict }}">
-  <input type="hidden" name="return_to" value="{{ return_to }}">
+  {{ return_fields(return_to, return_item) }}
   <button type="submit" class="pk-btn" {% if variant %}data-variant="{{ variant }}"{% endif %} data-size="{{ size }}">{{ text }}{% if hotkey %}<kbd class="kbd">{{ hotkey }}</kbd>{% endif %}</button>
 </form>
 {%- endmacro %}

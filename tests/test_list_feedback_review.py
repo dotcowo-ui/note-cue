@@ -25,7 +25,7 @@ from note_cue.service.errors import ItemNotFoundError
 from note_cue.service.item_service import ItemService
 from note_cue.service.settings_service import UiPreferences
 from tests.test_item_service import TZ, _candidate, _outcome, _seed_raw, _when
-from tests.test_web import _login, _settings
+from tests.test_web import _csrf, _login, _settings
 
 GROUP_ID = 900000041
 FINGERPRINT_BYTES = 8
@@ -323,3 +323,82 @@ async def test_pages_without_lists_skip_item_queries(web) -> None:
             assert not [sql for sql in statements if "notice_item.source_text" in sql], path
     finally:
         event.remove(context.engine.sync_engine, "before_cursor_execute", record)
+
+
+# ---- C-6 反馈后回到列表保留白名单内的查询参数；C-7 页码越界 ----
+
+HIDDEN_FIELD_PATTERN = re.compile(r'<input type="hidden" name="(return_\w+)" value="([^"]*)">')
+
+
+def _return_fields(page: str, item_id: int) -> dict[str, str]:
+    """页面上第一个指向该事务的反馈表单里的 return_* 隐藏字段。"""
+    form = re.search(rf'<form method="post" action="/items/{item_id}/feedback".*?</form>', page, re.S)
+    assert form, item_id
+    return dict(HIDDEN_FIELD_PATTERN.findall(form.group(0)))
+
+
+async def _post_feedback(client: httpx.AsyncClient, item_id: int, fields: dict[str, str]) -> httpx.Response:
+    token = await _csrf(client, "/settings")
+    data = {"csrf_token": token, "verdict": FeedbackVerdict.RELEVANT.value, **fields}
+    return await client.post(f"/items/{item_id}/feedback", data=data)
+
+
+@pytest.mark.parametrize("layout", list(UiLayout))
+async def test_feedback_returns_to_filtered_list(web, layout: UiLayout) -> None:
+    client, context = web
+    await context.app_settings.update_ui_preferences(UiPreferences(layout, HomePage.TODAY, False))
+    now = now_millis()
+    items = [
+        _item(f"待确认{index}", now, urgency=Urgency.IMMEDIATE, start_at=now + (index + 1) * MILLIS_PER_DAY)
+        for index in range(PAGE_SIZE + 2)
+    ]
+    ids = await _add(context, *items)
+    page = (await client.get("/items?status=pending&sort=start&page=2")).text
+    on_second_page = ids[PAGE_SIZE]
+    fields = _return_fields(page, on_second_page)
+    expected = {"return_to": "items", "return_status": "pending", "return_sort": "start", "return_page": "2"}
+    if layout == UiLayout.TRIAGE:
+        expected["return_item"] = str(on_second_page)
+    assert fields == expected
+    response = await _post_feedback(client, on_second_page, fields)
+    query = "status=pending&sort=start&page=2" + (f"&item={on_second_page}" if layout == UiLayout.TRIAGE else "")
+    assert response.status_code == 303 and response.headers["location"] == f"/items?{query}"
+    inbox_fields = _return_fields((await client.get("/inbox?urgency=immediate")).text, ids[0])
+    assert inbox_fields["return_urgency"] == "immediate"
+    response = await _post_feedback(client, ids[0], inbox_fields)
+    assert response.headers["location"].startswith("/inbox?urgency=immediate")
+
+
+async def test_return_fields_are_whitelisted_and_validated(web) -> None:
+    client, context = web
+    now = now_millis()
+    (item_id,) = await _add(context, _item("待确认", now, start_at=now + MILLIS_PER_DAY))
+    # 搜索页的行回到全部事务，但搜索页自己的 q / page 不能带过去
+    search = (await client.get("/search?q=待确认&page=1")).text
+    assert _return_fields(search, item_id) == {"return_to": "items"}
+    # 不属于该去向的参数忽略
+    response = await _post_feedback(client, item_id, {"return_to": "today", "return_status": "pending"})
+    assert response.headers["location"] == "/today"
+    response = await _post_feedback(client, item_id, {"return_to": "detail", "return_page": "3", "return_item": "5"})
+    assert response.headers["location"] == f"/items/{item_id}"
+    for bad in (
+        {"return_page": "0"},
+        {"return_page": "javascript:x"},
+        {"return_status": "bogus"},
+        {"return_sort": "id;drop"},
+        {"return_urgency": "//evil.example"},
+        {"return_item": "-1"},
+    ):
+        response = await _post_feedback(client, item_id, {"return_to": "items", **bad})
+        assert response.status_code == 422, bad
+
+
+async def test_page_beyond_last_redirects(web) -> None:
+    client, context = web
+    now = now_millis()
+    await _add(context, *[_item(f"已忽略{index}", now, status=ItemStatus.IGNORED) for index in range(3)])
+    response = await client.get("/archive?page=50&page_size=2")
+    assert response.status_code == 303 and response.headers["location"] == "/archive?page_size=2&page=2"
+    assert (await client.get(response.headers["location"])).status_code == 200
+    response = await client.get("/items?status=confirmed&page=9")
+    assert response.headers["location"] == "/items?status=confirmed&sort=created&page_size=20&page=1"

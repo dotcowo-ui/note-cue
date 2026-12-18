@@ -6,7 +6,14 @@ from fastapi import Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from note_cue.api.deps import get_context
-from note_cue.consts.web_consts import CSRF_FORM_FIELD, MAX_PASSWORD_LENGTH, SESSION_USER_KEY
+from note_cue.consts.web_consts import (
+    CSRF_FORM_FIELD,
+    MAX_CSRF_FIELD_LENGTH,
+    RETURN_PATHS,
+    RETURN_QUERY_KEYS,
+    SESSION_USER_KEY,
+    ReturnTo,
+)
 from note_cue.service.dashboard_service import BoardSnapshot
 from note_cue.service.settings_service import UiPreferences
 
@@ -17,7 +24,22 @@ HTTP_NOT_FOUND = 404
 HTTP_UNPROCESSABLE_ENTITY = 422
 HTTP_TOO_MANY_REQUESTS = 429
 MAX_ITEM_ID = 2**31 - 1
-CsrfField = Annotated[str, Form(alias=CSRF_FORM_FIELD, max_length=MAX_PASSWORD_LENGTH)]
+CsrfField = Annotated[str, Form(alias=CSRF_FORM_FIELD, max_length=MAX_CSRF_FIELD_LENGTH)]
+
+
+def return_query(request: Request, return_to: str) -> dict[str, str]:
+    """反馈表单要带回列表页的查询参数：只在当前页面就是 ``return_to`` 指向的列表页时，取白名单内的那几个。
+
+    这里只是把当前地址里的值原样放进隐藏字段，提交时服务端还会逐个校验再拼接。
+    """
+    if return_to not in ReturnTo:
+        return {}
+    target = ReturnTo(return_to)
+    keys = RETURN_QUERY_KEYS.get(target, ())
+    if not keys or request.url.path != RETURN_PATHS[target]:
+        return {}
+    params = request.query_params
+    return {key: params[key] for key in keys if params.get(key)}
 
 
 async def render_page(
@@ -42,7 +64,10 @@ async def render_page(
         DAOError: 读取外观偏好或导航计数失败。
     """
     app_context = get_context(request)
-    values: dict[str, Any] = {"onebot_connected": app_context.sync.is_connected}
+    values: dict[str, Any] = {
+        "onebot_connected": app_context.sync.is_connected,
+        "return_query": lambda return_to: return_query(request, return_to),
+    }
     if request.session.get(SESSION_USER_KEY) is True:
         values["ui"] = ui or await app_context.app_settings.get_ui_preferences()
         # 有快照时直接用它带的计数；没有时只跑几条 COUNT，不为侧栏两个数字载入事务列表
