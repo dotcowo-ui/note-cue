@@ -24,13 +24,13 @@ button { font: inherit; }
 .shell { display: flex; min-height: 100vh; background: var(--background); color: var(--foreground); }
 .sidebar {
   position: sticky; top: 0; align-self: flex-start;
-  display: flex; flex-direction: column; gap: var(--space-3);
+  display: flex; flex-direction: column; gap: var(--space-gap);
   width: var(--sidebar-width); height: 100vh; flex-shrink: 0;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-section) var(--space-3);
   border-right: 1px solid var(--border); background: var(--surface);
   overflow-y: auto;
 }
-.brand { display: flex; align-items: center; gap: 0.625rem; padding: var(--space-1) var(--space-2); }
+.brand { display: flex; align-items: center; gap: 0.625rem; min-height: var(--row-min-height); padding: 0 var(--space-2); }
 .brand-mark {
   display: grid; place-content: center; width: 28px; height: 28px;
   border-radius: var(--radius-md); background: var(--primary); color: var(--primary-foreground);
@@ -40,7 +40,7 @@ button { font: inherit; }
 
 .sidebar-search {
   display: flex; align-items: center; gap: var(--space-2);
-  padding: 0 var(--space-2); height: 2rem;
+  padding: 0 var(--space-2); height: var(--row-min-height);
   border: 1px solid var(--border); border-radius: var(--radius-md);
   background: var(--background); color: var(--muted-foreground);
 }
@@ -60,8 +60,8 @@ button { font: inherit; }
 
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-item {
-  display: flex; align-items: center; gap: 0.625rem; width: 100%;
-  padding: var(--space-2) 0.625rem; border: 0; border-radius: var(--radius-md);
+  display: flex; align-items: center; gap: 0.625rem; width: 100%; min-height: var(--row-min-height);
+  padding: var(--space-row) 0.625rem; border: 0; border-radius: var(--radius-md);
   background: transparent; color: var(--muted-foreground); cursor: pointer; text-align: left;
   font: var(--font-weight-medium) var(--text-sm)/1.4 var(--font-sans);
   transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
@@ -74,8 +74,13 @@ button { font: inherit; }
 .nav-text { flex: 1; min-width: 0; }
 .nav-count { font-size: var(--text-xs); font-weight: var(--font-weight-semibold); }
 
-.sidebar-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: auto; padding: 0 var(--space-1); }
-.sidebar-actions { display: flex; align-items: center; gap: 2px; }
+.sidebar-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-gap);
+  margin-top: auto; padding: 0 var(--space-1);
+}
+.sidebar-foot .status { flex-basis: 100%; }
+.sidebar-actions { display: flex; flex: 1; align-items: center; gap: 2px; }
+.sidebar-actions .density-switch { margin-right: auto; }
 .status { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted-foreground); font-size: var(--text-xs); }
 .status:hover { color: var(--foreground); }
 .status-dot { width: 0.5rem; height: 0.5rem; border-radius: var(--radius-full); background: var(--destructive); }
@@ -91,10 +96,29 @@ button { font: inherit; }
 [data-theme="dark"] .theme-icon-light { display: block; }
 [data-theme="dark"] .theme-icon-dark { display: none; }
 
+/* 排列密度三段式开关。当前档的高亮由 data-density 直接决定（首屏前已写好，不依赖 JS），
+   aria-pressed 由 app.js 同步给读屏 */
+.density-switch {
+  display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--background);
+}
+.density-switch button {
+  min-width: 1.5rem; height: 1.5rem; padding: 0 var(--space-1); border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--muted-foreground); cursor: pointer; outline: none;
+  font: var(--font-weight-medium) var(--text-xs)/1 var(--font-sans);
+}
+.density-switch button:hover { color: var(--foreground); }
+.density-switch button:focus-visible { box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent); }
+[data-density="compact"] [data-density-choice="compact"],
+[data-density="comfortable"] [data-density-choice="comfortable"],
+[data-density="spacious"] [data-density-choice="spacious"] {
+  background: var(--primary-soft); color: var(--foreground);
+}
+
 /* 内容区：默认是带内边距的单列；需要铺满整屏的页面（分诊、日历）加 content-fill，自己管滚动 */
 .content {
   display: grid; flex: 1; min-width: 0; grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4); align-content: start; padding: var(--content-padding);
+  gap: var(--space-section); align-content: start; padding: var(--content-padding);
 }
 .content.content-fill { height: 100vh; padding: 0; gap: 0; align-content: stretch; overflow: hidden; }
 .shell-bare .content { place-content: center; }
@@ -124,6 +148,6 @@ button { font: inherit; }
   .nav { flex-direction: row; }
   .nav-item { width: auto; white-space: nowrap; }
   .sidebar-foot { margin-top: 0; margin-left: auto; }
-  .content { padding: var(--space-4); }
+  .content { padding: var(--space-section); }
   .content.content-fill { height: auto; overflow: visible; }
 }

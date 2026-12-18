@@ -3,11 +3,12 @@
 {# 外壳要用的数据由 render_page 注入；错误页等少数情况下没有，这里兜底。 #}
 {% set layout = ui.layout if ui is defined else 'focus' %}
 {% set counts = nav_counts if nav_counts is defined else none %}
+{% set DENSITY_CHOICES = [('compact', '紧', '紧凑'), ('comfortable', '中', '适中'), ('spacious', '宽', '宽敞')] %}
 {% macro nav_link(key, href, icon_name, text, count=none) -%}
 <a class="nav-item" href="{{ href }}" {% if nav == key %}aria-current="page"{% endif %}>{{ icon(icon_name) }}<span class="nav-text">{{ text }}</span>{% if count %}<span class="nav-count numeric">{{ count }}</span>{% endif %}</a>
 {%- endmacro %}
 <!DOCTYPE html>
-<html lang="zh-CN" data-accent="blue" data-layout="{{ layout }}">
+<html lang="zh-CN" data-accent="blue" data-layout="{{ layout }}" data-density="comfortable">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -50,6 +51,9 @@
       <div class="sidebar-foot">
         <a class="status" href="/qq"><span class="status-dot" data-state="{{ 'on' if onebot_connected else 'off' }}"></span>{{ 'QQ 已连接' if onebot_connected else 'QQ 未连接' }}</a>
         <div class="sidebar-actions">
+          <div class="density-switch" role="group" aria-label="排列密度">
+            {% for value, short, text in DENSITY_CHOICES %}<button type="button" data-density-choice="{{ value }}" aria-pressed="false" aria-label="排列密度：{{ text }}" title="排列密度：{{ text }}">{{ short }}</button>{% endfor %}
+          </div>
           <button type="button" class="icon-btn" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
             {{ icon('moon', 'theme-icon-dark') }}{{ icon('sun', 'theme-icon-light') }}
           </button>
