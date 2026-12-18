@@ -15,6 +15,7 @@ from note_cue.api.security import CooldownLimiter
 from note_cue.app_context import MissingConfigError, build_context
 from note_cue.clock import now_millis
 from note_cue.config import Settings
+from note_cue.consts.app_consts import APP_ENV_LABEL, APP_ENV_NAME
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatus, Urgency
 from note_cue.consts.notify_consts import NotifyChannel, NotifyKind, NotifyResult, SmtpSecurity
@@ -379,6 +380,12 @@ async def test_mail_template_edit_preview_and_reset(web) -> None:
         "/settings/mail/template/preview", data={"csrf_token": token, "template": custom + "<script>x</script>"}
     )
     assert preview.status_code == 200 and "<h1>" in preview.text
+    # 预览与真实发送一样：旧模板没引用色条时自动补上，默认模板自带色条
+    banner = f"{APP_ENV_LABEL[context.settings.app_env]} · {APP_ENV_NAME[context.settings.app_env]}"
+    assert preview.text.startswith("<table") and banner in preview.text
+    default_preview = await client.post("/settings/mail/template/preview", data={"csrf_token": token, "template": ""})
+    assert default_preview.text.count(banner) == 1
+    assert "env_label" in page and "env_banner" in page
     policy = preview.headers["content-security-policy"]
     assert "sandbox" in policy and "default-src 'none'" in policy and "script-src" not in policy
 

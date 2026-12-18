@@ -21,8 +21,10 @@ from zoneinfo import ZoneInfo
 from jinja2 import Template, TemplateError
 from jinja2.runtime import Context
 from jinja2.sandbox import ImmutableSandboxedEnvironment, safe_range
+from markupsafe import Markup, escape
 
 from note_cue.clock import now_millis, to_local
+from note_cue.consts.app_consts import APP_ENV_LABEL, APP_ENV_NAME, DEFAULT_APP_ENV, ENV_BANNER_COLORS, AppEnv
 from note_cue.consts.item_consts import ItemCategory, ItemStatus, Urgency
 from note_cue.consts.message_consts import SPEAKER_INITIATOR
 from note_cue.consts.notify_consts import MAIL_EMPTY_VALUE, MAIL_KIND_LABEL, NotifyKind
@@ -61,6 +63,18 @@ RENDER_WORKERS = 2
 REPEAT_OPERATORS = frozenset({"*", "**", "%"})
 FORBIDDEN_STRING_METHODS = frozenset({"format", "format_map"})
 """``str.format`` 的格式说明里能写任意宽度，模板里格式化请用 ``|format``。"""
+ENV_BANNER_VARIABLE = "env_banner"
+"""模板上下文里环境色条（HTML）的变量名；模板源码没有引用它时，由渲染逻辑把色条插到输出最前面。"""
+ENV_BANNER_TEXT_FORMAT = "{label} · {name}"
+ENV_BANNER_HTML_FORMAT = (
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{background};">'
+    '<tr><td align="center" style="padding:14px 16px;font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\','
+    "'Microsoft YaHei','Noto Sans SC',sans-serif;font-size:20px;line-height:1.4;font-weight:800;"
+    'letter-spacing:1px;color:{color};">{text}</td></tr></table>'
+)
+BODY_OPEN_PATTERN = re.compile(r"<body\b", re.IGNORECASE)
+"""只匹配固定前缀，标签结尾用 ``str.find`` 找，避免对用户模板输出做回溯匹配。"""
+TAG_END = ">"
 PRINTF_WIDTH_PATTERN = re.compile(r"%[-#0 +]*(\d{1,32})(?:\.(\d{1,32}))?")
 """printf 风格格式串里的宽度与精度。字符类有界，不会回溯爆炸。"""
 
@@ -224,6 +238,47 @@ async def render_template_async(source: str, context: Mapping[str, Any]) -> str:
         raise TemplateBudgetError("渲染超时") from exc
 
 
+def env_banner_text(env: AppEnv) -> str:
+    """环境标记的完整文字，如「DEV · 开发环境」。"""
+    return ENV_BANNER_TEXT_FORMAT.format(label=APP_ENV_LABEL[env], name=APP_ENV_NAME[env])
+
+
+def env_banner_html(env: AppEnv) -> Markup:
+    """HTML 邮件顶部的通栏环境色条。内容全部由程序生成并转义，不经过用户模板。"""
+    background, color = ENV_BANNER_COLORS[env]
+    return Markup(ENV_BANNER_HTML_FORMAT).format(  # noqa: S704 常量格式串，参数经转义
+        background=background, color=color, text=env_banner_text(env)
+    )
+
+
+def insert_env_banner(source: str, html: str, context: Mapping[str, Any]) -> str:
+    """模板源码没有引用 ``env_banner`` 时（如旧的自定义模板），把色条插到 ``<body>`` 之后，没有 body 就放在最前面。
+
+    Args:
+        source: 模板源码。
+        html: 模板渲染结果。
+        context: 渲染上下文；不含色条时原样返回。
+    """
+    banner = context.get(ENV_BANNER_VARIABLE)
+    if not banner or ENV_BANNER_VARIABLE in source:
+        return html
+    body = BODY_OPEN_PATTERN.search(html)
+    tag_end = html.find(TAG_END, body.end()) if body else -1
+    if tag_end < 0:
+        return f"{escape(banner)}{html}"
+    position = tag_end + len(TAG_END)
+    return f"{html[:position]}{escape(banner)}{html[position:]}"
+
+
+async def render_mail_async(source: str, context: Mapping[str, Any]) -> str:
+    """渲染邮件 HTML，并保证带有环境色条（见 ``insert_env_banner``）。发送与设置页预览都走这里。
+
+    Raises:
+        MailTemplateError: 同 ``render_template_async``。
+    """
+    return insert_env_banner(source, await render_template_async(source, context), context)
+
+
 async def normalize_template_async(source: str, tz: ZoneInfo) -> str:
     """``normalize_template`` 的异步版本：试渲染放到线程池里执行。
 
@@ -327,8 +382,29 @@ def item_view(
     }
 
 
-def sample_context(tz: ZoneInfo) -> dict[str, Any]:
-    """没有真实事务时用于预览的示例数据。"""
+def mail_context(heading: str, items: Sequence[Mapping[str, Any]], env: AppEnv) -> dict[str, Any]:
+    """HTML 邮件模板的顶层上下文。
+
+    Args:
+        heading: 邮件标题。
+        items: ``item_view`` 产出的事务视图。
+        env: 运行环境，渲染为 ``env_label``（DEV / PROD）与 ``env_banner``（顶部色条 HTML）。
+    """
+    return {
+        "heading": heading,
+        "env_label": APP_ENV_LABEL[env],
+        ENV_BANNER_VARIABLE: env_banner_html(env),
+        "items": list(items),
+    }
+
+
+def sample_context(tz: ZoneInfo, env: AppEnv = DEFAULT_APP_ENV) -> dict[str, Any]:
+    """没有真实事务时用于预览的示例数据。
+
+    Args:
+        tz: 本地时区。
+        env: 运行环境，决定 ``env_label``。
+    """
     now = now_millis()
     source = {"time": display_time(now, tz), "group": SAMPLE_GROUP, "is_announcement": False}
     initiator = f"小王（{SPEAKER_INITIATOR}）"
@@ -356,7 +432,7 @@ def sample_context(tz: ZoneInfo) -> dict[str, Any]:
             {**source, "speaker": initiator, "text": "好", "is_initiator": True},
         ],
     }
-    return {"heading": heading, "items": [item]}
+    return mail_context(heading, [item], env)
 
 
 TemplateProvider = Callable[[], Awaitable[str]]
@@ -373,7 +449,7 @@ class MailTemplateService:
         self._custom_template = custom_template
 
     async def render(self, context: Mapping[str, Any]) -> str:
-        """渲染邮件 HTML；自定义模板出错、超长或超时都退回默认模板。
+        """渲染邮件 HTML；自定义模板出错、超长或超时都退回默认模板。没有引用色条的模板会自动补上环境色条。
 
         Raises:
             MailTemplateError: 默认模板也渲染失败（不应发生）。
@@ -381,7 +457,7 @@ class MailTemplateService:
         source = await self._custom_template() if self._custom_template else ""
         if source.strip():
             try:
-                return await render_template_async(source, context)
+                return await render_mail_async(source, context)
             except MailTemplateError as exc:
                 logger.warning("custom mail template failed, fallback to default: %s", exc)
-        return await render_template_async(default_template(), context)
+        return await render_mail_async(default_template(), context)

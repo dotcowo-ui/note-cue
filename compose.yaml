@@ -54,6 +54,7 @@ services:
     depends_on:
       - llbot
     environment:
+      APP_ENV: prod
       ONEBOT_WS_URL: ws://llbot:3001
       LLBOT_WEBUI_URL: http://llbot:3080
       WEB_HOST: 0.0.0.0
@@ -78,6 +79,7 @@ services:
     depends_on:
       - mock-onebot
     environment:
+      APP_ENV: dev
       ONEBOT_WS_URL: ws://mock-onebot:3001
       WEB_HOST: 0.0.0.0
       DATABASE_URL: sqlite+aiosqlite:///data/demo.db

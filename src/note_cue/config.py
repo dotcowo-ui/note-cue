@@ -2,11 +2,13 @@
 
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from note_cue.consts.app_consts import APP_ENV_VAR, DEFAULT_APP_ENV, AppEnv
 from note_cue.consts.llbot_consts import DEFAULT_LLBOT_INSTANCE, DEFAULT_LLBOT_WEBUI_URL
 from note_cue.consts.llm_consts import DEFAULT_DAILY_BUDGET_USD, DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL
 from note_cue.consts.notify_consts import DEFAULT_BARK_SERVER, DEFAULT_DIGEST_HOUR, DEFAULT_SMTP_PORT, SmtpSecurity
@@ -29,6 +31,7 @@ class Settings(BaseSettings):
     """应用配置。密钥类字段一律为 ``SecretStr``，打印配置对象时不会泄露。
 
     Attributes:
+        app_env: 运行环境（``dev`` / ``prod``），只用于在邮件主题与正文里标注 DEV / PROD。
         onebot_ws_url: OneBot 11 正向 WebSocket 地址。
         onebot_token: OneBot access token，为空表示 OneBot 实现未启用鉴权。
         llbot_webui_url: LLBot WebUI 地址，看板「QQ 接入」页经它完成 Auth Token 录入与扫码登录。
@@ -46,6 +49,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
+    app_env: AppEnv = DEFAULT_APP_ENV
     onebot_ws_url: str = DEFAULT_ONEBOT_WS_URL
     onebot_token: SecretStr = SecretStr("")
     llbot_webui_url: str = DEFAULT_LLBOT_WEBUI_URL
@@ -81,6 +85,19 @@ class Settings(BaseSettings):
     dashboard_password: SecretStr = SecretStr("")
     session_secret: SecretStr = SecretStr("")
     calendar_token: SecretStr = SecretStr("")
+
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def _check_app_env(cls, value: Any) -> Any:
+        """非法的 ``APP_ENV`` 在启动时给出带合法取值的明确错误，而不是默默按开发环境运行。
+
+        Raises:
+            ValueError: 取值不在 ``AppEnv`` 之内。
+        """
+        allowed = [env.value for env in AppEnv]
+        if value not in allowed:
+            raise ValueError(f"{APP_ENV_VAR} 只能是 {' / '.join(allowed)}，当前值：{value!r}")
+        return value
 
     @property
     def tz(self) -> ZoneInfo:

@@ -63,7 +63,7 @@ from note_cue.service.mail_template_service import (
     MailTemplateError,
     default_template,
     normalize_template_async,
-    render_template_async,
+    render_mail_async,
 )
 from note_cue.service.settings_service import SecretReentryRequiredError, UiPreferences
 
@@ -380,7 +380,7 @@ async def preview_mail_template(request: Request, csrf: CsrfField, template: Tem
     verify_csrf(request, csrf)
     context = get_context(request)
     try:
-        html = await render_template_async(template or default_template(), await context.notify.preview_context())
+        html = await render_mail_async(template or default_template(), await context.notify.preview_context())
     except MailTemplateError as exc:
         return await render_page(request, "error.html", {"message": f"模板无法渲染：{exc}"}, HTTP_BAD_REQUEST)
     return HTMLResponse(html, headers={CSP_HEADER: MAIL_PREVIEW_CSP})

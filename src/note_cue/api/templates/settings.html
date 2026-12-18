@@ -271,11 +271,12 @@
     <h2 class="settings-group-title">邮件格式</h2>
     <p class="settings-group-hint">主题与正文字段固定，方便在收件端用规则或助手自动处理。</p>
   </header>
-  <pre class="code-block">[note-cue][新通知] 标题
-[note-cue][改期] 标题
-[note-cue][即将开始] 标题
-[note-cue][每日摘要] N 条</pre>
-  <p class="settings-prose">每封邮件同时带 HTML 和纯文本两个版本：邮箱里看到的是 HTML，纯文本版每行一个字段（类型、标题、类别、开始、截止、地点、需要做、紧急度、状态、置信度、事务编号、改期次数、摘要），之后是来源消息与群内讨论，供程序或助手解析。邮件头 X-Note-Cue-Kind 与 X-Note-Cue-Item-Id 可用于过滤。</p>
+  <pre class="code-block">【DEV】[note-cue][新通知] 标题
+【DEV】[note-cue][改期] 标题
+【DEV】[note-cue][即将开始] 标题
+【DEV】[note-cue][每日摘要] N 条
+【DEV】[note-cue][测试] 测试邮件</pre>
+  <p class="settings-prose">最前面的【DEV】/【PROD】是运行环境，由启动时的 APP_ENV 决定（开发环境 DEV，生产环境 PROD）。HTML 正文顶部有一条通栏色条（DEV 琥珀色、PROD 深色），纯文本首行单独写【DEV · 开发环境】或【PROD · 生产环境】。每封邮件同时带 HTML 和纯文本两个版本：邮箱里看到的是 HTML，纯文本版在首行之后每行一个字段（环境、类型、标题、类别、开始、截止、地点、需要做、紧急度、状态、置信度、事务编号、改期次数、摘要），之后是来源消息与群内讨论，供程序或助手解析。邮件头 X-Note-Cue-Kind 与 X-Note-Cue-Item-Id 可用于过滤。</p>
 </section>
 
 <section class="settings-group" id="mail-template">
@@ -297,6 +298,8 @@
   <details class="disclosure">
     <summary>可用变量</summary>
     <pre class="code-block">heading            邮件标题，如「新通知」「今日通知摘要 3 条」
+env_label          运行环境标记：DEV（开发）或 PROD（生产）
+env_banner         顶部环境色条（HTML，原样输出）。模板里没写它时，发送和预览会自动把色条插到 &lt;body&gt; 之后
 items              事务列表（即时邮件 1 条，每日摘要多条），每条有：
   title kind kind_color category summary
   start deadline location action          （没有时为「—」）

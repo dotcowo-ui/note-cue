@@ -124,7 +124,9 @@ def build_context(
     )
     closers.append(llbot.close)
     items = ItemService(session_factory, tz)
-    notify = NotifyService(session_factory, notifiers, tz, MailTemplateService(app_settings.get_mail_template))
+    notify = NotifyService(
+        session_factory, notifiers, tz, MailTemplateService(app_settings.get_mail_template), settings.app_env
+    )
     pipeline = Pipeline(session_factory, classify, items, notify, window_millis)
     return AppContext(
         settings=settings,

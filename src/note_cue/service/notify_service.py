@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from note_cue.clock import day_key, from_local, now_millis, to_local
+from note_cue.consts.app_consts import APP_ENV_LABEL, DEFAULT_APP_ENV, AppEnv
 from note_cue.consts.item_consts import ItemStatus, Urgency
 from note_cue.consts.notify_consts import (
     DIGEST_MAX_ITEMS,
@@ -32,7 +33,9 @@ from note_cue.model.orm import NoticeItem, NotificationLog, RawMessage
 from note_cue.service.mail_template_service import (
     MailTemplateService,
     display_time,
+    env_banner_text,
     item_view,
+    mail_context,
     sample_context,
     sort_sources,
     source_speakers,
@@ -56,6 +59,10 @@ MAIL_ANNOUNCEMENT_MARK = "群公告"
 MAIL_MESSAGE_MARK = "群消息"
 MAIL_ITEM_SEPARATOR = "\n\n==========\n\n"
 TEST_TITLE = "测试邮件"
+MAIL_FIELD_FORMAT = "{name}: {value}"
+MAIL_ENV_FIELD = "环境"
+MAIL_SUBJECT_ENV_FORMAT = "【{label}】"
+MAIL_TEXT_ENV_FORMAT = "【{banner}】"
 TEST_BODY = "这是 note-cue 看板发出的测试邮件。收到它说明 SMTP 与收件地址配置正确。"
 
 
@@ -75,9 +82,27 @@ def format_item(item: NoticeItem, tz: ZoneInfo) -> str:
     return "\n".join(lines)
 
 
-def mail_subject(kind: NotifyKind, title: str) -> str:
-    """邮件主题：``[note-cue][类型] 标题``，固定前缀便于收件端按规则过滤。"""
-    return f"{MAIL_SUBJECT_TAG}[{MAIL_KIND_LABEL[kind]}] {title}"
+def mail_subject(kind: NotifyKind, title: str, env: AppEnv = DEFAULT_APP_ENV) -> str:
+    """邮件主题：``【环境】[note-cue][类型] 标题``，固定前缀便于收件端按规则过滤。
+
+    环境标记放在最前面，醒目；主题超长被截断时只会截掉标题尾部。
+
+    Args:
+        kind: 推送类型。
+        title: 标题。
+        env: 运行环境，显示为 DEV / PROD。
+    """
+    env_mark = MAIL_SUBJECT_ENV_FORMAT.format(label=APP_ENV_LABEL[env])
+    return f"{env_mark}{MAIL_SUBJECT_TAG}[{MAIL_KIND_LABEL[kind]}] {title}"
+
+
+def with_env_heading(body: str, env: AppEnv) -> str:
+    """纯文本邮件正文：首行单独写环境标记（如 ``【DEV · 开发环境】``），空一行后接原有内容。"""
+    return "\n".join((MAIL_TEXT_ENV_FORMAT.format(banner=env_banner_text(env)), "", body))
+
+
+def _mail_field(name: str, value: str) -> str:
+    return MAIL_FIELD_FORMAT.format(name=name, value=value)
 
 
 def _mail_time(millis: int | None, tz: ZoneInfo) -> str:
@@ -85,7 +110,13 @@ def _mail_time(millis: int | None, tz: ZoneInfo) -> str:
     return shown if millis is None else f"{shown} ({tz.key})"
 
 
-def format_item_mail(item: NoticeItem, kind: NotifyKind, sources: Sequence[RawMessage], tz: ZoneInfo) -> str:
+def format_item_mail(
+    item: NoticeItem,
+    kind: NotifyKind,
+    sources: Sequence[RawMessage],
+    tz: ZoneInfo,
+    env: AppEnv = DEFAULT_APP_ENV,
+) -> str:
     """把事务渲染为邮件正文：每行一个固定标签的字段，后附脱敏的来源消息原文。
 
     标签与顺序是给下游程序解析用的约定，修改时要同步 README 的「邮件对接」一节。
@@ -95,8 +126,10 @@ def format_item_mail(item: NoticeItem, kind: NotifyKind, sources: Sequence[RawMe
         kind: 推送类型。
         sources: 来源消息，须已按 ``sort_sources`` 排序；为空则不输出来源段。
         tz: 本地时区。
+        env: 运行环境，作为第一个字段「环境」输出。
     """
     fields = [
+        (MAIL_ENV_FIELD, APP_ENV_LABEL[env]),
         ("类型", MAIL_KIND_LABEL[kind]),
         ("标题", item.title),
         ("类别", label(item.category)),
@@ -111,7 +144,7 @@ def format_item_mail(item: NoticeItem, kind: NotifyKind, sources: Sequence[RawMe
         ("改期次数", str(item.reschedule_count)),
         ("摘要", item.summary or MAIL_EMPTY_VALUE),
     ]
-    lines = [f"{name}: {value}" for name, value in fields]
+    lines = [_mail_field(name, value) for name, value in fields]
     if sources:
         lines += ["", MAIL_SOURCES_HEADING]
     speakers = source_speakers(sources)
@@ -131,6 +164,7 @@ class NotifyService:
         notifiers: Sequence[Notifier],
         tz: ZoneInfo,
         mail_templates: MailTemplateService | None = None,
+        env: AppEnv = DEFAULT_APP_ENV,
     ) -> None:
         """
         Args:
@@ -138,11 +172,13 @@ class NotifyService:
             notifiers: 已启用的推送渠道。
             tz: 本地时区。
             mail_templates: HTML 邮件渲染；None 时用默认模板。
+            env: 运行环境，只体现在邮件的主题与正文里，其他渠道不受影响。
         """
         self._session_factory = session_factory
         self._notifiers = list(notifiers)
         self._tz = tz
         self._mail_templates = mail_templates or MailTemplateService()
+        self._env = env
 
     def has_channel(self, channel: NotifyChannel) -> bool:
         """该渠道是否已启用。"""
@@ -173,8 +209,8 @@ class NotifyService:
             kind=kind,
             is_urgent=kind in URGENT_KINDS,
             item_id=item.id,
-            mail_subject=mail_subject(kind, item.title),
-            mail_body=format_item_mail(item, kind, sources, self._tz),
+            mail_subject=mail_subject(kind, item.title, self._env),
+            mail_body=with_env_heading(format_item_mail(item, kind, sources, self._tz, self._env), self._env),
             mail_html=await self._mail_templates.render(self._item_context(item, kind, sources, group_names)),
         )
         return await self._deliver(f"{kind}:{item.id}:{item.reschedule_count}", message, channels)
@@ -229,17 +265,19 @@ class NotifyService:
             title=DIGEST_TITLE.format(count=len(items)),
             body="\n\n".join(f"· {item.title}\n{format_item(item, self._tz)}" for item in items),
             kind=NotifyKind.DIGEST,
-            mail_subject=mail_subject(NotifyKind.DIGEST, DIGEST_MAIL_TITLE.format(count=len(items))),
-            mail_body=MAIL_ITEM_SEPARATOR.join(
-                format_item_mail(item, NotifyKind.DIGEST, (), self._tz) for item in items
+            mail_subject=mail_subject(NotifyKind.DIGEST, DIGEST_MAIL_TITLE.format(count=len(items)), self._env),
+            mail_body=with_env_heading(
+                MAIL_ITEM_SEPARATOR.join(
+                    format_item_mail(item, NotifyKind.DIGEST, (), self._tz, self._env) for item in items
+                ),
+                self._env,
             ),
             mail_html=await self._mail_templates.render(
-                {
-                    "heading": DIGEST_TITLE.format(count=len(items)),
-                    "items": [
-                        item_view(item, NotifyKind.DIGEST, label(item.urgency), (), {}, self._tz) for item in items
-                    ],
-                }
+                mail_context(
+                    DIGEST_TITLE.format(count=len(items)),
+                    [item_view(item, NotifyKind.DIGEST, label(item.urgency), (), {}, self._tz) for item in items],
+                    self._env,
+                )
             ),
         )
         return await self._deliver(f"{NotifyKind.DIGEST}:{day_key(now, self._tz)}", message, None)
@@ -251,7 +289,7 @@ class NotifyService:
             item = await item_dao.get_item_with_sources(session, item_id) if item_id is not None else None
             group_names = await group_dao.get_group_names(session)
         if item is None:
-            return sample_context(self._tz)
+            return sample_context(self._tz, self._env)
         sources = sort_sources([source.raw_message for source in item.sources])
         return self._item_context(item, NotifyKind.IMMEDIATE, sources, group_names)
 
@@ -259,7 +297,7 @@ class NotifyService:
         self, item: NoticeItem, kind: NotifyKind, sources: Sequence[RawMessage], group_names: dict[int, str]
     ) -> dict[str, Any]:
         heading = MAIL_KIND_LABEL[kind]
-        return {"heading": heading, "items": [item_view(item, kind, heading, sources, group_names, self._tz)]}
+        return mail_context(heading, [item_view(item, kind, heading, sources, group_names, self._tz)], self._env)
 
     async def send_test(self, channel: NotifyChannel) -> bool:
         """向指定渠道发一条测试消息，并写入推送记录。
@@ -271,9 +309,12 @@ class NotifyService:
             title=TEST_TITLE,
             body=TEST_BODY,
             kind=NotifyKind.TEST,
-            mail_subject=mail_subject(NotifyKind.TEST, TEST_TITLE),
+            mail_subject=mail_subject(NotifyKind.TEST, TEST_TITLE, self._env),
+            mail_body=with_env_heading(
+                "\n".join((_mail_field(MAIL_ENV_FIELD, APP_ENV_LABEL[self._env]), "", TEST_BODY)), self._env
+            ),
             # 测试邮件用示例事务渲染 HTML，顺便检查模板在邮箱里的显示效果
-            mail_html=await self._mail_templates.render(sample_context(self._tz)),
+            mail_html=await self._mail_templates.render(sample_context(self._tz, self._env)),
         )
         return await self._deliver(f"{NotifyKind.TEST}:{now_millis()}", message, (channel,)) > 0
 

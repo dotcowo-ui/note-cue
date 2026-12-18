@@ -139,7 +139,7 @@ async def test_channel_filter_and_test_message(session_factory) -> None:
     bark, mail = RecordingNotifier(), RecordingNotifier(channel=NotifyChannel.EMAIL)
     service = NotifyService(session_factory, [bark, mail], TZ)
     assert await service.notify_item(item_id, NotifyKind.IMMEDIATE, {NotifyChannel.EMAIL}) == 1
-    assert bark.messages == [] and mail.messages[0].mail_subject == "[note-cue][新通知] 班会"
+    assert bark.messages == [] and mail.messages[0].mail_subject == "【DEV】[note-cue][新通知] 班会"
     assert mail.messages[0].item_id == item_id
     assert service.has_channel(NotifyChannel.EMAIL) and not service.has_channel(NotifyChannel.QQ)
     assert await service.send_test(NotifyChannel.EMAIL) is True
