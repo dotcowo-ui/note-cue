@@ -9,7 +9,11 @@ from fastapi.responses import HTMLResponse
 from note_cue.api.deps import get_context
 from note_cue.api.render import HTTP_BAD_REQUEST, render_page
 from note_cue.api.security import require_login
+from note_cue.consts.calendar_view_consts import MAX_CALENDAR_YEAR, MIN_CALENDAR_YEAR
 from note_cue.consts.web_consts import ISO_DATE_LENGTH, CalendarView, NavKey
+from note_cue.service.calendar_view_service import is_day_in_range
+
+DATE_OUT_OF_RANGE_MESSAGE = f"日期超出范围（{MIN_CALENDAR_YEAR}–{MAX_CALENDAR_YEAR} 年）"
 
 router = APIRouter(dependencies=[Depends(require_login)])
 
@@ -20,11 +24,16 @@ async def calendar_page(
     view: Annotated[CalendarView, Query()] = CalendarView.WEEK,
     day: Annotated[str, Query(alias="date", max_length=ISO_DATE_LENGTH)] = "",
 ) -> HTMLResponse:
-    """日历页：``date`` 所在那一周的事务（缺省为本周），以及待确认面板。"""
+    """日历页：``date`` 所在那一周的事务（缺省为本周），以及待确认面板。
+
+    ``date`` 格式不对或年份超出允许范围时返回 400。
+    """
     try:
         anchor = date.fromisoformat(day) if day else None
     except ValueError:
         return await render_page(request, "error.html", {"message": "日期格式不正确"}, HTTP_BAD_REQUEST)
+    if anchor is not None and not is_day_in_range(anchor):
+        return await render_page(request, "error.html", {"message": DATE_OUT_OF_RANGE_MESSAGE}, HTTP_BAD_REQUEST)
     context = get_context(request)
     ui = await context.app_settings.get_ui_preferences()
     calendar = await context.calendar_view.page(view, anchor, is_showing_ignored=ui.is_calendar_showing_ignored)
