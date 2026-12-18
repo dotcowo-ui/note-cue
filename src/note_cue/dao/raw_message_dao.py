@@ -150,3 +150,14 @@ async def count_daily_by_group(session: AsyncSession, since: int) -> dict[int, d
     for group_id, day, count in await session.execute(statement):
         counts.setdefault(group_id, {})[int(day)] = int(count)
     return counts
+
+
+@wrap_dao_errors
+async def list_existing_message_ids(session: AsyncSession, group_id: int, message_ids: Sequence[str]) -> set[str]:
+    """给定的消息 id 里，已在库中的那些。"""
+    if not message_ids:
+        return set()
+    statement = select(RawMessage.message_id).where(
+        RawMessage.group_id == group_id, RawMessage.message_id.in_(list(message_ids))
+    )
+    return set(await session.scalars(statement))

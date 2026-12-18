@@ -3,14 +3,25 @@
 import logging
 from typing import Any
 
-from note_cue.consts.onebot_consts import HISTORY_FETCH_COUNT, ActionName
+from note_cue.clock import now_millis
+from note_cue.consts.message_consts import SegmentType
+from note_cue.consts.onebot_consts import (
+    HISTORY_BACKFILL_MAX_MESSAGES,
+    HISTORY_BACKFILL_MAX_PAGES,
+    HISTORY_BACKFILL_MAX_SPAN_MILLIS,
+    HISTORY_FETCH_COUNT,
+    ActionName,
+)
+from note_cue.consts.time_consts import MILLIS_PER_SECOND
+from note_cue.dao.errors import DAOError
 from note_cue.manager.onebot_client import OneBotClient, OneBotConnectionError, OneBotError
-from note_cue.service.ingest_service import IngestService
+from note_cue.service.ingest_service import IngestService, int_or_none
 from note_cue.service.sanitizer import mask_id
 
 logger = logging.getLogger(__name__)
 
 HISTORY_MESSAGES_KEY = "messages"
+NO_CURSOR_SEQ = 0
 FORWARD_MESSAGES_KEYS = ("messages", "message")
 
 
@@ -33,24 +44,33 @@ class SyncService:
         return self._client is not None and self._client.is_connected
 
     async def on_connected(self, client: OneBotClient) -> None:
-        """每次（重新）连上后调用：获取登录账号、同步群列表、补漏历史消息与公告。
+        """每次（重新）连上后调用：获取登录账号、同步群列表、处理暂缓的事件、补漏历史消息与公告。
+
+        失败时由 OneBot 客户端退避重试整个流程；各步骤都可重入（已落库的消息跳过）。
 
         Raises:
             OneBotError / OneBotConnectionError / TimeoutError: 获取登录信息或群列表失败。
+            ValueError: 登录信息里没有合法的账号，或群列表不是列表。
         """
-        login_info = await client.call(ActionName.GET_LOGIN_INFO) or {}
-        self._ingest.self_id = int(login_info.get("user_id", 0)) or None
-        groups = await client.call(ActionName.GET_GROUP_LIST) or []
-        await self._ingest.sync_groups(groups)
+        self_id = _parse_self_id(await client.call(ActionName.GET_LOGIN_INFO))
+        groups = await client.call(ActionName.GET_GROUP_LIST)
+        if not isinstance(groups, list):
+            raise ValueError("get_group_list returned a non-list result")
+        group_entries = [group for group in groups if isinstance(group, dict)]
+        await self._ingest.sync_groups(group_entries)
         self._joined_group_ids = frozenset(
-            int(group["group_id"]) for group in groups if str(group.get("group_id", "")).isdigit()
+            int(group["group_id"]) for group in group_entries if str(group.get("group_id", "")).isdigit()
         )
         self._client = client
         self._ingest.forward_resolver = self._fetch_forward
-        logger.info("onebot ready, account=%s, groups=%d", mask_id(self._ingest.self_id or 0), len(groups))
+        self._ingest.self_id = self_id
+        logger.info("onebot ready, account=%s, groups=%d", mask_id(self_id), len(group_entries))
+        deferred = await self._ingest.flush_deferred()
+        if deferred:
+            logger.info("deferred events stored, new_messages=%d", deferred)
         backfilled = 0
         for group_id in await self._active_group_ids():
-            backfilled += await self._backfill_group(client, group_id)
+            backfilled += await self._backfill_group_safely(client, group_id)
         logger.info("history backfill done, new_messages=%d", backfilled)
         await self.poll_announcements()
 
@@ -80,7 +100,9 @@ class SyncService:
         client = self._client
         if client is None or not client.is_connected:
             raise OneBotConnectionError("onebot not connected")
-        await client.call(ActionName.SEND_PRIVATE_MSG, {"user_id": user_id, "message": text})
+        # 发消息段数组而不是字符串：字符串会按 CQ 码解析，模型输出里的 [CQ:image,file=...] 会被执行
+        message = [{"type": SegmentType.TEXT.value, "data": {"text": text}}]
+        await client.call(ActionName.SEND_PRIVATE_MSG, {"user_id": user_id, "message": message})
 
     async def _active_group_ids(self) -> list[int]:
         """需要补漏与轮询公告的群：分级不是 ignore，且账号当前还在群里。"""
@@ -105,13 +127,68 @@ class SyncService:
         logger.info("forward fetched, keys=%s, nodes=%d", sorted(data), len(nodes or []))
         return nodes
 
+    async def _backfill_group_safely(self, client: OneBotClient, group_id: int) -> int:
+        """单个群补漏写库失败只记录，不影响后面的群和公告轮询。"""
+        try:
+            return await self._backfill_group(client, group_id)
+        except DAOError as e:
+            logger.warning("history backfill failed, group=%s: %s", mask_id(group_id), e)
+            return 0
+
     async def _backfill_group(self, client: OneBotClient, group_id: int) -> int:
-        params = {"group_id": group_id, "count": HISTORY_FETCH_COUNT}
+        """补漏：先取最近一页；有同步游标时按 message_seq 往回翻页，直到接上游标或达到上限。
+
+        各实现的分页行为未实测，所以写得保守：某页没有更早的消息（含与上一页相同、实现不认分页参数）就停，
+        翻页次数、条数、时间跨度都有上限；第一页与原来一样，不会比以前拉得更少。
+        没有游标（第一次同步）时只取一页，不把很久以前的历史整个拉进来。
+        """
+        last_seq = await self._ingest.get_last_message_seq(group_id)
+        collected: dict[str, dict[str, Any]] = {}
+        anchor_seq: int | None = None
+        is_connected = last_seq == NO_CURSOR_SEQ
+        oldest_allowed = now_millis() - HISTORY_BACKFILL_MAX_SPAN_MILLIS
+        for _ in range(HISTORY_BACKFILL_MAX_PAGES):
+            page = await self._fetch_history_page(client, group_id, anchor_seq)
+            if not page:
+                break
+            for message in page:
+                collected.setdefault(str(message.get("message_id")), message)
+            seqs = [seq for seq in (int_or_none(message.get("message_seq")) for message in page) if seq is not None]
+            if is_connected or not seqs:
+                break
+            page_oldest = min(seqs)
+            if page_oldest <= last_seq:
+                is_connected = True
+                break
+            made_progress = anchor_seq is None or page_oldest < anchor_seq
+            sent_times = [int_or_none(message.get("time")) or 0 for message in page]
+            is_too_old = min(sent_times) * MILLIS_PER_SECOND < oldest_allowed
+            if not made_progress or is_too_old or len(collected) >= HISTORY_BACKFILL_MAX_MESSAGES:
+                break
+            anchor_seq = page_oldest
+        if not is_connected:
+            logger.warning(
+                "history gap: backfill stopped before reaching the sync cursor, group=%s, fetched=%d",
+                mask_id(group_id),
+                len(collected),
+            )
+        if not collected:
+            return 0
+        ordered = sorted(collected.values(), key=_seq_sort_key)
+        return await self._ingest.ingest_history(group_id, ordered)
+
+    async def _fetch_history_page(
+        self, client: OneBotClient, group_id: int, anchor_seq: int | None
+    ) -> list[dict[str, Any]]:
+        """取一页历史消息；``anchor_seq`` 为 None 时取最近一页。失败或结构不对时返回空列表。"""
+        params: dict[str, Any] = {"group_id": group_id, "count": HISTORY_FETCH_COUNT}
+        if anchor_seq is not None:
+            params["message_seq"] = anchor_seq
         data = await self._safe_call(client, ActionName.GET_GROUP_MSG_HISTORY, params)
         messages = data.get(HISTORY_MESSAGES_KEY) if isinstance(data, dict) else None
         if not isinstance(messages, list):
-            return 0
-        return await self._ingest.ingest_history(group_id, messages)
+            return []
+        return [message for message in messages if isinstance(message, dict)]
 
     async def _safe_call(self, client: OneBotClient, action: ActionName, params: dict[str, Any]) -> Any:
         """单个群的读取失败只记录警告，不影响其他群。"""
@@ -120,3 +197,21 @@ class SyncService:
         except (OneBotError, TimeoutError) as e:
             logger.warning("onebot action failed, action=%s, group=%s: %s", action, mask_id(params["group_id"]), e)
             return None
+
+
+def _seq_sort_key(message: dict[str, Any]) -> tuple[bool, int]:
+    """按 message_seq 升序落库（跟进 / 前情识别依赖先后），没有序号的排在最后。"""
+    seq = int_or_none(message.get("message_seq"))
+    return seq is None, seq or 0
+
+
+def _parse_self_id(login_info: Any) -> int:
+    """从 ``get_login_info`` 结果取登录账号。
+
+    Raises:
+        ValueError: 结果不是对象，或 user_id 不是正整数（QQ 还没登录完成时可能出现）。
+    """
+    user_id = int_or_none(login_info.get("user_id")) if isinstance(login_info, dict) else None
+    if user_id is None or user_id <= 0:
+        raise ValueError("get_login_info returned no valid user_id")
+    return user_id
