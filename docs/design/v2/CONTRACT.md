@@ -23,7 +23,7 @@
 | `/search?q=` | `search.html` | `listing` `keyword` |
 | `/groups` | `groups.html` | `groups`（`GroupView` 列表）`tiers` |
 | `/settings?tab=` | `settings.html` | `tab` `tabs` `ui` `layouts` `homes` 及原有变量 |
-| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`） |
+| `POST /items/{id}/feedback` | — | 表单字段 `verdict`、`return_to`（`ReturnTo`）；`return_to=calendar` 时可另带 `return_view`（`CalendarView`）和 `return_date`（ISO 日期，同 `/calendar` 的 `date`），回到 `/calendar?view=…&date=…`，非法值 422 |
 | `POST /settings/appearance` | — | 表单字段 `layout`、`default_home`、`calendar_show_ignored` |
 
 每个页面都有 `ui`（`UiPreferences`）、`nav_counts`、`nav`、`onebot_connected`、`request`。分诊板式用 `?item=<id>` 指定右栏展开哪条，缺省是列表第一条。
