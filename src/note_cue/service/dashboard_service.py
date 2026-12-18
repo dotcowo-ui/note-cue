@@ -1,8 +1,8 @@
 """看板查询与群分级管理。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,7 @@ from note_cue.consts.web_consts import (
     MAX_OVERDUE_ITEMS,
     OVERDUE_LOOKBACK_DAYS,
     UPCOMING_TIMELINE_DAYS,
+    InboxSortField,
     ListScope,
 )
 from note_cue.dao import feedback_dao, group_dao, item_dao, llm_usage_dao, notification_dao, raw_message_dao
@@ -126,9 +127,14 @@ class ListPage:
     """分组页的事务多于上限，只列出了最紧迫的那些（页面上给出提示）。"""
 
     @property
-    def is_grouped(self) -> bool:
-        """是否按时间分组（「今天」「收件箱」）。"""
+    def is_agenda(self) -> bool:
+        """是否日程类列表页（「今天」「收件箱」）：显示本周周条、列表 / 日历切换。"""
         return self.scope in (ListScope.TODAY, ListScope.INBOX)
+
+    @property
+    def is_grouped(self) -> bool:
+        """是否按时间分组：日程类列表页按默认的时间紧迫度排时分组；收件箱改按别的字段排时平铺。"""
+        return self.is_agenda and any(section.bucket is not None for section in self.sections)
 
     @property
     def views(self) -> list[ItemView]:
@@ -151,6 +157,18 @@ class GroupView:
     """与 ``daily_counts`` 对应的柱高档位，0 到 ``ACTIVITY_BAR_LEVELS``，全页统一按最忙的一天归一。"""
     message_total: int
     item_count: int
+
+
+INBOX_SORT_KEYS: dict[InboxSortField, Callable[[ItemView], tuple[bool, int, int]]] = {
+    # 没有截止时间的排最后；同截止时间新建的在前
+    InboxSortField.DEADLINE: lambda view: (
+        view.item.deadline_at is None,
+        view.item.deadline_at or 0,
+        -view.item.id,
+    ),
+    InboxSortField.CREATED: lambda view: (False, -view.item.gmt_create, -view.item.id),
+}
+"""收件箱平铺排序的排序键（``URGENCY`` 走按时间分组，不在表里）。与 ``/items`` 的同名排序同口径。"""
 
 
 def _flat_page(scope: ListScope, views: list[ItemView], total: int, page: int, page_size: int) -> ListPage:
@@ -272,12 +290,19 @@ class DashboardService:
             filtered = await self._load_snapshot(session, now, labels, statuses, urgency, full.counts)
         return filtered, full
 
-    def agenda(self, snapshot: BoardSnapshot, scope: ListScope, urgency: Urgency | None = None) -> ListPage:
-        """按时间分组的列表页。
+    def agenda(
+        self,
+        snapshot: BoardSnapshot,
+        scope: ListScope,
+        urgency: Urgency | None = None,
+        sort: InboxSortField = InboxSortField.URGENCY,
+    ) -> ListPage:
+        """「今天」「收件箱」列表页：默认按时间分组；``sort`` 选了别的字段时不分组，平铺排序。
 
         Args:
             scope: ``TODAY``（全部活跃事务）或 ``INBOX``（只看待确认）；两者都带上已逾期。
             urgency: 只看某个紧急度；None 表示不限。快照已按同样条件载入时，总数取快照里的真实总数。
+            sort: 排序方式；快照被截断时排的是载入的那些（按时间紧迫度取的前若干条）。
         """
         views = snapshot.views
         if scope == ListScope.INBOX:
@@ -286,12 +311,20 @@ class DashboardService:
             views = [view for view in views if view.item.urgency == urgency]
         # 快照按别的条件载入、这里又筛掉了一部分时，只能报出筛出来的条数
         total = snapshot.total if len(views) == len(snapshot.views) else len(views)
-        return ListPage(scope, group_into_sections(views), total, 1, 1, is_truncated=snapshot.is_truncated)
+        sort_key = INBOX_SORT_KEYS.get(sort)
+        if sort_key is None:
+            return ListPage(scope, group_into_sections(views), total, 1, 1, is_truncated=snapshot.is_truncated)
+        sections = [AgendaSection(None, sorted(views, key=sort_key))]
+        return ListPage(scope, sections, total, 1, 1, is_truncated=snapshot.is_truncated)
 
-    def rail(self, snapshot: BoardSnapshot) -> RailView:
-        """聚焦板式右栏：只看还在活跃的事务，已逾期的不进倒计时和月历。"""
+    def rail(self, snapshot: BoardSnapshot, month: date | None = None) -> RailView:
+        """聚焦板式右栏：只看还在活跃的事务，已逾期的不进倒计时和月历。
+
+        Args:
+            month: 月历显示的月份（已校验在日历允许的年份范围内）；None 表示本月。月历上的圆点只来自快照里的活跃事务。
+        """
         active = [view for view in snapshot.views if not view.is_overdue]
-        return build_rail(active, snapshot.now, self._tz, UPCOMING_TIMELINE_DAYS)
+        return build_rail(active, snapshot.now, self._tz, UPCOMING_TIMELINE_DAYS, month)
 
     async def _load_paged(
         self, session: AsyncSession, now: int, labels: dict[int, str], scope: ListScope, query: ItemQuery

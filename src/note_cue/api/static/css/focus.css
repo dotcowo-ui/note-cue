@@ -171,6 +171,13 @@ button.check:focus-visible { border-color: var(--ring); box-shadow: 0 0 0 3px co
 .mini-day-dots .dot { width: 0.25rem; height: 0.25rem; }
 .mini-day.is-outside { opacity: 0.35; }
 .mini-day[aria-current="date"] .mini-day-number { background: var(--primary); color: var(--primary-foreground); font-weight: var(--font-weight-semibold); }
+.mini-day-link { display: grid; justify-items: center; color: inherit; text-decoration: none; border-radius: var(--radius-md); }
+.mini-day-link:hover .mini-day-number { background: var(--accent); }
+.mini-day[aria-current="date"] .mini-day-link:hover .mini-day-number { background: var(--primary); }
+.mini-day-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.rail-month-nav { display: flex; align-items: center; gap: var(--space-1); }
+.rail-month-today { color: var(--primary); font-size: var(--text-xs); text-decoration: none; white-space: nowrap; }
+.rail-month-today:hover { text-decoration: underline; }
 
 .rail-stats { color: var(--muted-foreground); font-size: var(--text-xs); text-align: center; }
 

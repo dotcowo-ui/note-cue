@@ -1,10 +1,19 @@
 """枚举值的中文显示名，看板与邮件正文共用。"""
 
+from note_cue.consts.calendar_consts import CalendarSyncState
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatus, Urgency
 from note_cue.consts.notify_consts import NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
-from note_cue.consts.web_consts import AgendaBucket, HomePage, ItemSortField, ListScope, UiLayout
+from note_cue.consts.web_consts import (
+    AgendaBucket,
+    HomePage,
+    InboxSortField,
+    ItemSortField,
+    ListScope,
+    ReturnTo,
+    UiLayout,
+)
 
 LABELS: dict[str, str] = {
     ItemStatus.PENDING: "待确认",
@@ -51,6 +60,30 @@ SORT_LABELS: dict[str, str] = {
     ItemSortField.DEADLINE: "截止时间",
 }
 """排序字段同理：deadline 与事务类别重名。"""
+INBOX_SORT_LABELS: dict[str, str] = {
+    InboxSortField.URGENCY: "时间紧迫度",
+    InboxSortField.DEADLINE: "截止时间",
+    InboxSortField.CREATED: "创建时间",
+}
+"""收件箱的排序方式单独成表：created 在全部事务里叫「最新」，这里叫「创建时间」。"""
+ORIGIN_LABELS: dict[str, str] = {
+    ReturnTo.TODAY: "今天",
+    ReturnTo.INBOX: "收件箱",
+    ReturnTo.ITEMS: "全部事务",
+    ReturnTo.ARCHIVE: "已归档",
+    ReturnTo.CALENDAR: "日历",
+    ReturnTo.SEARCH: "搜索",
+}
+"""详情页返回链接的文字，按来源页（``ReturnTo``）取。"""
+SYNC_LABELS: dict[str, str] = {
+    CalendarSyncState.SYNCED: "已同步到 ICS 订阅",
+    CalendarSyncState.NO_FEED: "未配置日历订阅",
+    CalendarSyncState.NO_TIME: "没有明确时间",
+    CalendarSyncState.IGNORED: "已忽略",
+    CalendarSyncState.EXPIRED: "已过期",
+    CalendarSyncState.UNCONFIRMED: "置信度未达同步门槛，确认后会同步",
+}
+"""详情页「日历」卡片的文字；取值与事务状态重名，单独成表。"""
 BUCKET_LABELS: dict[str, str] = {
     AgendaBucket.OVERDUE: "已逾期",
     AgendaBucket.TODAY: "今天",
@@ -96,6 +129,20 @@ def sort_label(value: str | None) -> str:
     if value is None:
         return ""
     return SORT_LABELS.get(value, value)
+
+
+def inbox_sort_label(value: str | None) -> str:
+    """收件箱排序方式的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return INBOX_SORT_LABELS.get(value, value)
+
+
+def sync_label(value: str | None) -> str:
+    """ICS 同步情况的中文说明；未知值原样返回。"""
+    if value is None:
+        return ""
+    return SYNC_LABELS.get(value, value)
 
 
 def bucket_label(value: str | None) -> str:

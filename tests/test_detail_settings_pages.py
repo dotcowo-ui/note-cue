@@ -175,7 +175,8 @@ async def test_detail_sections_and_hotkeys(pages) -> None:
     assert sorted(HOTKEY_PATTERN.findall(html)) == sorted(["⏎", "E", "C"])
     assert set(RETURN_TO_PATTERN.findall(html)) == {"detail"}
     assert 'class="chip numeric"' in html
-    assert html.count('class="detail-week-day"') == 7 and 'data-state="anchor"' in html
+    # 宽版有两份周条：时间块里的（窄屏显示）与右栏「本周」卡片里的（宽屏显示），各 7 天
+    assert html.count('class="detail-week-day"') == 2 * 7 and 'data-state="anchor"' in html
     assert FAILED_ERROR in html and 'data-result="failed"' in html and 'data-result="sent"' in html
 
 

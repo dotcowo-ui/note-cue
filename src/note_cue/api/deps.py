@@ -19,7 +19,17 @@ from note_cue.consts.web_consts import (
     MAX_PASSWORD_LENGTH,
     MAX_SEARCH_LENGTH,
 )
-from note_cue.labels import bucket_label, home_label, kind_label, label, layout_label, scope_label, sort_label
+from note_cue.labels import (
+    bucket_label,
+    home_label,
+    inbox_sort_label,
+    kind_label,
+    label,
+    layout_label,
+    scope_label,
+    sort_label,
+    sync_label,
+)
 from note_cue.service.agenda import format_moment
 from note_cue.service.sanitizer import mask_id
 
@@ -135,6 +145,8 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     templates.env.filters["label"] = label
     templates.env.filters["kind_label"] = kind_label
     templates.env.filters["sort_label"] = sort_label
+    templates.env.filters["inbox_sort_label"] = inbox_sort_label
+    templates.env.filters["sync_label"] = sync_label
     templates.env.filters["badge_variant"] = badge_variant
     templates.env.filters["usd"] = usd
     return templates

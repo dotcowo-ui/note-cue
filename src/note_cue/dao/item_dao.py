@@ -299,15 +299,30 @@ async def list_created_between(
 
 @wrap_dao_errors
 async def list_calendar_items(session: AsyncSession, min_confidence: float) -> list[NoticeItem]:
-    """列出可进日历的事务：已确认，或待确认且相关、置信度达标；必须带时间。"""
+    """列出可进日历的事务，条件见 ``calendar_export_condition``。"""
+    statement = select(NoticeItem).where(calendar_export_condition(min_confidence))
+    return list(await session.scalars(statement))
+
+
+def calendar_export_condition(min_confidence: float) -> ColumnElement[bool]:
+    """可进 ICS 日历的条件：已确认，或待确认且相关、置信度达标；必须带时间。
+
+    ICS 导出与详情页「日历」卡片共用这一个条件，两边的口径不会分叉。
+    """
     has_time = or_(NoticeItem.start_at.is_not(None), NoticeItem.deadline_at.is_not(None))
     trusted_pending = (
         (NoticeItem.status == ItemStatus.PENDING)
         & NoticeItem.is_relevant.is_(True)
         & (NoticeItem.confidence >= min_confidence)
     )
-    statement = select(NoticeItem).where(has_time, or_(NoticeItem.status == ItemStatus.CONFIRMED, trusted_pending))
-    return list(await session.scalars(statement))
+    return and_(has_time, or_(NoticeItem.status == ItemStatus.CONFIRMED, trusted_pending))
+
+
+@wrap_dao_errors
+async def is_calendar_item(session: AsyncSession, item_id: int, min_confidence: float) -> bool:
+    """某条事务是否会出现在 ICS 日历里（与 ``list_calendar_items`` 同一条件）。"""
+    statement = select(NoticeItem.id).where(NoticeItem.id == item_id, calendar_export_condition(min_confidence))
+    return await session.scalar(statement) is not None
 
 
 def _active_where(statuses: Sequence[str], urgency: str | None) -> list[ColumnElement[bool]]:

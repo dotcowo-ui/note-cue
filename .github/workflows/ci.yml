@@ -26,3 +26,16 @@ jobs:
           ruff format --check src tests migrations
       - name: Test
         run: pytest -q
+
+  audit:
+    # 依赖漏洞扫描单独成 job：与测试并行，不影响测试 job 的安装与缓存
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: pip install pip-audit==2.10.1
+      - name: Audit locked dependencies
+        run: pip-audit -r requirements.lock
