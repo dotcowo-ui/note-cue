@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import secrets
 from typing import Any
 
 import pytest
@@ -10,7 +11,9 @@ from websockets.asyncio.server import ServerConnection, serve
 from note_cue.consts.onebot_consts import ActionName
 from note_cue.manager.onebot_client import OneBotClient, OneBotError
 
-TOKEN = "test-token"
+TOKEN_BYTES = 16
+TOKEN = secrets.token_urlsafe(TOKEN_BYTES)
+"""OneBot access token：运行时生成，仓库里不出现像凭据的字面量。"""
 LOGIN_INFO = {"user_id": 10001, "nickname": "bot"}
 GROUP_EVENT = {"post_type": "message", "message_type": "group", "group_id": 20002, "message": []}
 WAIT_SECONDS = 5

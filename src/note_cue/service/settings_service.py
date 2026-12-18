@@ -6,14 +6,27 @@
 
 import logging
 import secrets
+from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from note_cue.clock import now_millis
 from note_cue.config import Settings
 from note_cue.consts.llbot_consts import WEBUI_PASSWORD_BYTES
 from note_cue.consts.notify_consts import MAIL_LOG_LIMIT, NotifyChannel, SmtpSecurity
-from note_cue.consts.setting_consts import SETTING_FALSE, SETTING_TRUE, SecretSource, SettingKey
+from note_cue.consts.setting_consts import (
+    BARK_SETTING_KEYS,
+    INITIAL_SESSION_VERSION,
+    LLM_SETTING_KEYS,
+    MAIL_SETTING_KEYS,
+    SETTING_FALSE,
+    SETTING_TRUE,
+    SMTP_SETTING_KEYS,
+    UI_SETTING_KEYS,
+    SecretSource,
+    SettingKey,
+)
 from note_cue.consts.web_consts import DEFAULT_HOME_PAGE, DEFAULT_UI_LAYOUT, HomePage, UiLayout
 from note_cue.dao import app_setting_dao, notification_dao
 from note_cue.dao.database import SessionFactory
@@ -21,8 +34,33 @@ from note_cue.manager.llm_client import LlmConfig
 from note_cue.manager.notifier import BarkConfig, SmtpConfig
 from note_cue.manager.secret_box import SecretBox, SecretDecryptError
 from note_cue.model.orm import NotificationLog
+from note_cue.service.errors import InvalidInputError
 
 logger = logging.getLogger(__name__)
+
+PAGE_SETTING_KEYS = frozenset(SettingKey) - {SettingKey.LLBOT_WEBUI_PASSWORD, SettingKey.SESSION_VERSION}
+"""设置页一次读出的设置项：页面要展示的全部内容，不含 LLBot 口令和会话版本号。"""
+GROUPS_PAGE_SETTING_KEYS = UI_SETTING_KEYS | {SettingKey.LLM_DAILY_BUDGET_USD}
+
+
+class SecretReentryRequiredError(InvalidInputError):
+    """服务地址变了而密钥栏留空：旧密钥不能跟着发往新地址，需要重新填写。"""
+
+
+def _origin(url: str) -> tuple[str, str]:
+    """地址的协议与主机端口部分；同源换路径不算换地址。"""
+    parts = urlsplit(url)
+    return parts.scheme.lower(), parts.netloc.lower()
+
+
+def _require_reentry(is_endpoint_changed: bool, current_secret: str, update: "SecretUpdate") -> None:
+    """地址变了、原来有密钥、这次既没填新密钥也没勾选清除时拒绝保存。
+
+    Raises:
+        SecretReentryRequiredError: 需要重新填写密钥。
+    """
+    if is_endpoint_changed and current_secret and not update.value and not update.should_clear:
+        raise SecretReentryRequiredError("endpoint changed, secret must be re-entered")
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +138,18 @@ class SettingsOverview:
     mail: MailSettings
     bark_server: str
     bark_key_source: SecretSource
+    ui: UiPreferences
+    """外观偏好，随设置页一起读出，省一次查询。"""
+    mail_template: str
+    """看板上保存的 HTML 邮件模板；空串表示使用默认模板。"""
+
+
+@dataclass(frozen=True, slots=True)
+class GroupsPageSettings:
+    """群分级页要用的设置：外观偏好与每日模型预算，一次读出。"""
+
+    ui: UiPreferences
+    daily_budget_usd: Decimal
 
 
 class _ResolvedSettings:
@@ -111,9 +161,11 @@ class _ResolvedSettings:
         self._box = box
 
     def text(self, key: SettingKey, default: str) -> str:
+        """普通设置项的生效值；看板上没保存过时用 ``default``（环境变量值）。"""
         return self._stored.get(key, default)
 
     def secret(self, key: SettingKey, default: str) -> tuple[str, SecretSource]:
+        """密钥类设置项的明文与来源；库里的密文解不开时按未设置处理并记警告。"""
         if key not in self._stored:
             return (default, SecretSource.ENV) if default else ("", SecretSource.UNSET)
         token = self._stored[key]
@@ -126,6 +178,7 @@ class _ResolvedSettings:
             return "", SecretSource.UNREADABLE
 
     def port(self) -> int:
+        """SMTP 端口；库里的值无效时回落环境变量。"""
         value = self._stored.get(SettingKey.SMTP_PORT)
         if value is None:
             return self._env.smtp_port
@@ -136,6 +189,7 @@ class _ResolvedSettings:
             return self._env.smtp_port
 
     def security(self) -> SmtpSecurity:
+        """SMTP 加密方式；库里的值无效时回落环境变量。"""
         value = self._stored.get(SettingKey.SMTP_SECURITY)
         if value is None:
             return self._env.smtp_security
@@ -146,6 +200,7 @@ class _ResolvedSettings:
             return self._env.smtp_security
 
     def budget(self) -> Decimal:
+        """每日模型费用上限（美元）；库里的值无效时回落环境变量。"""
         value = self._stored.get(SettingKey.LLM_DAILY_BUDGET_USD)
         if value is None:
             return self._env.llm_daily_budget_usd
@@ -156,6 +211,7 @@ class _ResolvedSettings:
             return self._env.llm_daily_budget_usd
 
     def layout(self) -> UiLayout:
+        """列表板式；没保存过或无效时用默认板式。"""
         value = self._stored.get(SettingKey.UI_LAYOUT)
         if value is None:
             return DEFAULT_UI_LAYOUT
@@ -166,6 +222,7 @@ class _ResolvedSettings:
             return DEFAULT_UI_LAYOUT
 
     def default_home(self) -> HomePage:
+        """默认首页；没保存过或无效时用默认值。"""
         value = self._stored.get(SettingKey.UI_DEFAULT_HOME)
         if value is None:
             return DEFAULT_HOME_PAGE
@@ -176,6 +233,7 @@ class _ResolvedSettings:
             return DEFAULT_HOME_PAGE
 
     def ui(self) -> UiPreferences:
+        """外观偏好。"""
         return UiPreferences(
             layout=self.layout(),
             default_home=self.default_home(),
@@ -183,6 +241,7 @@ class _ResolvedSettings:
         )
 
     def mail(self) -> MailSettings:
+        """邮件收件设置。"""
         return MailSettings(
             mail_to=self.text(SettingKey.MAIL_TO, self._env.mail_to),
             is_enabled=self._stored.get(SettingKey.MAIL_ENABLED) != SETTING_FALSE,
@@ -202,15 +261,17 @@ class SettingsService:
         self._session_factory = session_factory
         self._env = env
         self._box = box
+        self._session_version: int | None = None
 
-    async def _resolve(self) -> _ResolvedSettings:
+    async def _resolve(self, keys: Collection[SettingKey]) -> _ResolvedSettings:
+        """读出指定设置项。没读的键在返回对象里按「没保存过」处理，调用方只能取 ``keys`` 里的项。"""
         async with self._session_factory() as session:
-            stored = await app_setting_dao.list_values(session)
+            stored = await app_setting_dao.list_values(session, keys)
         return _ResolvedSettings(stored, self._env, self._box)
 
     async def get_llm_config(self) -> LlmConfig:
         """当前模型配置；API Key 可能为空串（未配置）。"""
-        resolved = await self._resolve()
+        resolved = await self._resolve(LLM_SETTING_KEYS)
         api_key, _ = resolved.secret(SettingKey.LLM_API_KEY, self._env.deepseek_api_key.get_secret_value())
         return LlmConfig(
             api_key=api_key,
@@ -220,11 +281,11 @@ class SettingsService:
 
     async def get_daily_budget(self) -> Decimal:
         """当前每日模型费用上限（美元）。"""
-        return (await self._resolve()).budget()
+        return (await self._resolve({SettingKey.LLM_DAILY_BUDGET_USD})).budget()
 
     async def get_smtp_config(self) -> SmtpConfig | None:
         """当前 SMTP 配置；主机或发件账号为空时返回 None。"""
-        return self._smtp_config(await self._resolve())
+        return self._smtp_config(await self._resolve(SMTP_SETTING_KEYS))
 
     def _smtp_config(self, resolved: _ResolvedSettings) -> SmtpConfig | None:
         host = resolved.text(SettingKey.SMTP_HOST, self._env.smtp_host)
@@ -236,7 +297,7 @@ class SettingsService:
 
     async def get_bark_config(self) -> BarkConfig | None:
         """当前 Bark 配置；未配置设备 key 时返回 None。"""
-        resolved = await self._resolve()
+        resolved = await self._resolve(BARK_SETTING_KEYS)
         device_key, _ = resolved.secret(SettingKey.BARK_KEY, self._env.bark_key.get_secret_value())
         if not device_key:
             return None
@@ -244,7 +305,7 @@ class SettingsService:
 
     async def get_mail_settings(self) -> MailSettings:
         """当前邮件收件设置。"""
-        return (await self._resolve()).mail()
+        return (await self._resolve(MAIL_SETTING_KEYS)).mail()
 
     async def current_recipient(self) -> str | None:
         """当前应发往的收件地址；未配置或已关闭时返回 None。"""
@@ -254,8 +315,8 @@ class SettingsService:
         return mail.mail_to
 
     async def overview(self) -> SettingsOverview:
-        """设置页展示数据，不含任何密钥明文。"""
-        resolved = await self._resolve()
+        """设置页展示数据（含外观偏好与邮件模板，一次查询读出），不含任何密钥明文。"""
+        resolved = await self._resolve(PAGE_SETTING_KEYS)
         env = self._env
         _, llm_key_source = resolved.secret(SettingKey.LLM_API_KEY, env.deepseek_api_key.get_secret_value())
         _, smtp_auth_code_origin = resolved.secret(SettingKey.SMTP_PASSWORD, env.smtp_password.get_secret_value())
@@ -274,7 +335,14 @@ class SettingsService:
             mail=resolved.mail(),
             bark_server=resolved.text(SettingKey.BARK_SERVER, env.bark_server),
             bark_key_source=bark_key_source,
+            ui=resolved.ui(),
+            mail_template=resolved.text(SettingKey.MAIL_HTML_TEMPLATE, ""),
         )
+
+    async def get_groups_page_settings(self) -> GroupsPageSettings:
+        """群分级页要用的外观偏好与每日预算，一次查询读出。"""
+        resolved = await self._resolve(GROUPS_PAGE_SETTING_KEYS)
+        return GroupsPageSettings(ui=resolved.ui(), daily_budget_usd=resolved.budget())
 
     async def update_mail_settings(self, mail_to: str, is_enabled: bool) -> None:
         """保存收件设置。
@@ -290,7 +358,7 @@ class SettingsService:
 
     async def get_ui_preferences(self) -> UiPreferences:
         """看板外观偏好；没保存过或存的值无效时用默认值。"""
-        return (await self._resolve()).ui()
+        return (await self._resolve(UI_SETTING_KEYS)).ui()
 
     async def update_ui_preferences(self, preferences: UiPreferences) -> None:
         """保存看板外观偏好（已由 Web 层校验为合法枚举值）。"""
@@ -305,7 +373,15 @@ class SettingsService:
         )
 
     async def update_llm_settings(self, update: LlmSettingsUpdate) -> None:
-        """保存模型设置。"""
+        """保存模型设置。
+
+        Raises:
+            SecretReentryRequiredError: 接口地址换了源而 API Key 留空（旧 Key 不能跟着发往新地址）。
+        """
+        current = await self._resolve(LLM_SETTING_KEYS)
+        current_key, _ = current.secret(SettingKey.LLM_API_KEY, self._env.deepseek_api_key.get_secret_value())
+        current_url = current.text(SettingKey.LLM_BASE_URL, self._env.deepseek_base_url)
+        _require_reentry(_origin(current_url) != _origin(update.base_url), current_key, update.api_key)
         values = {
             SettingKey.LLM_BASE_URL: update.base_url,
             SettingKey.LLM_MODEL: update.model,
@@ -314,7 +390,17 @@ class SettingsService:
         await self._save(values, {SettingKey.LLM_API_KEY: update.api_key})
 
     async def update_smtp_settings(self, update: SmtpSettingsUpdate) -> None:
-        """保存 SMTP 设置。"""
+        """保存 SMTP 设置。
+
+        Raises:
+            SecretReentryRequiredError: 主机、端口变了或加密方式降为明文，而授权码留空。
+        """
+        current = await self._resolve(SMTP_SETTING_KEYS)
+        current_password, _ = current.secret(SettingKey.SMTP_PASSWORD, self._env.smtp_password.get_secret_value())
+        current_host = current.text(SettingKey.SMTP_HOST, self._env.smtp_host)
+        is_downgraded = update.security == SmtpSecurity.PLAIN and current.security() != SmtpSecurity.PLAIN
+        is_changed = update.host.lower() != current_host.lower() or update.port != current.port() or is_downgraded
+        _require_reentry(is_changed, current_password, update.password)
         values = {
             SettingKey.SMTP_HOST: update.host,
             SettingKey.SMTP_PORT: str(update.port),
@@ -325,7 +411,7 @@ class SettingsService:
 
     async def get_mail_template(self) -> str:
         """看板上保存的 HTML 邮件模板；空串表示使用默认模板。"""
-        return (await self._resolve()).text(SettingKey.MAIL_HTML_TEMPLATE, "")
+        return (await self._resolve({SettingKey.MAIL_HTML_TEMPLATE})).text(SettingKey.MAIL_HTML_TEMPLATE, "")
 
     async def update_mail_template(self, source: str) -> None:
         """保存 HTML 邮件模板（调用方已校验能渲染），空串表示恢复默认。"""
@@ -333,7 +419,7 @@ class SettingsService:
 
     async def get_llbot_password(self) -> str:
         """note-cue 保管的 LLBot WebUI 口令；尚未生成时随机生成并加密入库。"""
-        resolved = await self._resolve()
+        resolved = await self._resolve({SettingKey.LLBOT_WEBUI_PASSWORD})
         password, _ = resolved.secret(SettingKey.LLBOT_WEBUI_PASSWORD, "")
         if password:
             return password
@@ -346,8 +432,31 @@ class SettingsService:
         await self._save({}, {SettingKey.LLBOT_WEBUI_PASSWORD: SecretUpdate(password)})
 
     async def update_bark_settings(self, update: BarkSettingsUpdate) -> None:
-        """保存 Bark 设置。"""
+        """保存 Bark 设置。
+
+        Raises:
+            SecretReentryRequiredError: 服务地址换了源而设备 key 留空。
+        """
+        current = await self._resolve(BARK_SETTING_KEYS)
+        current_key, _ = current.secret(SettingKey.BARK_KEY, self._env.bark_key.get_secret_value())
+        current_server = current.text(SettingKey.BARK_SERVER, self._env.bark_server)
+        _require_reentry(_origin(current_server) != _origin(update.server), current_key, update.device_key)
         await self._save({SettingKey.BARK_SERVER: update.server}, {SettingKey.BARK_KEY: update.device_key})
+
+    async def get_session_version(self) -> int:
+        """当前看板会话版本号。进程内缓存（看板只跑一个进程），首次读库，之后只在递增时更新。"""
+        if self._session_version is None:
+            resolved = await self._resolve({SettingKey.SESSION_VERSION})
+            value = resolved.text(SettingKey.SESSION_VERSION, "")
+            self._session_version = int(value) if value.isdigit() else INITIAL_SESSION_VERSION
+        return self._session_version
+
+    async def bump_session_version(self) -> int:
+        """会话版本号加一并入库，之前签发的所有登录 Cookie 随之失效。返回新的版本号。"""
+        version = await self.get_session_version() + 1
+        await self._save({SettingKey.SESSION_VERSION: str(version)}, {})
+        self._session_version = version
+        return version
 
     async def _save(self, values: dict[SettingKey, str], secrets: dict[SettingKey, SecretUpdate]) -> None:
         now = now_millis()

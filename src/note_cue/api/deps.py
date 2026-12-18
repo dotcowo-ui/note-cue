@@ -9,11 +9,16 @@ from fastapi.templating import Jinja2Templates
 
 from note_cue.app_context import AppContext
 from note_cue.clock import now_millis, to_local
-from note_cue.consts.item_consts import ItemStatus, Urgency
+from note_cue.consts.item_consts import MAX_ACTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH, ItemStatus, Urgency
 from note_cue.consts.llm_consts import MICRO_USD_PER_USD
 from note_cue.consts.notify_consts import NotifyResult
 from note_cue.consts.setting_consts import SecretSource
-from note_cue.consts.web_consts import DATETIME_DISPLAY_FORMAT, DATETIME_INPUT_FORMAT
+from note_cue.consts.web_consts import (
+    DATETIME_DISPLAY_FORMAT,
+    DATETIME_INPUT_FORMAT,
+    MAX_PASSWORD_LENGTH,
+    MAX_SEARCH_LENGTH,
+)
 from note_cue.labels import bucket_label, home_label, kind_label, label, layout_label, scope_label, sort_label
 from note_cue.service.agenda import format_moment
 from note_cue.service.sanitizer import mask_id
@@ -21,8 +26,6 @@ from note_cue.service.sanitizer import mask_id
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 EMPTY_DISPLAY = "—"
-EMAIL_SEPARATOR = "@"
-EMAIL_MASK = "***"
 DEFAULT_BADGE_VARIANT = "outline"
 CLOCK_FORMAT = "%H:%M"
 SHORT_TIME_FORMAT = "%m-%d %H:%M"
@@ -44,14 +47,14 @@ BADGE_VARIANTS: dict[str, str] = {
     SecretSource.UNREADABLE: "destructive",
 }
 """枚举值对应的 ProtoKit 徽章样式；未列出的用描边样式。"""
-
-
-def mask_email(value: str) -> str:
-    """邮箱脱敏：只保留首字符与域名，如 ``a***@example.com``。"""
-    name, separator, domain = value.partition(EMAIL_SEPARATOR)
-    if not separator or not name:
-        return EMAIL_MASK
-    return f"{name[0]}{EMAIL_MASK}{EMAIL_SEPARATOR}{domain}"
+FORM_LIMITS: dict[str, int] = {
+    "password": MAX_PASSWORD_LENGTH,
+    "search": MAX_SEARCH_LENGTH,
+    "title": MAX_TITLE_LENGTH,
+    "location": MAX_LOCATION_LENGTH,
+    "action": MAX_ACTION_LENGTH,
+}
+"""模板里输入框的 ``maxlength``，与服务端校验用同一组常量（模板全局变量 ``form_limits``）。"""
 
 
 def usd(micro_usd: int | None) -> str:
@@ -97,21 +100,28 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     tz = context.settings.tz
 
     def display_time(millis: int | None) -> str:
+        """完整本地时间，如 ``2026-12-18 14:00``；None 显示占位符。"""
         return to_local(millis, tz).strftime(DATETIME_DISPLAY_FORMAT) if millis is not None else EMPTY_DISPLAY
 
     def input_time(millis: int | None) -> str:
+        """``datetime-local`` 输入框的值；None 为空串。"""
         return to_local(millis, tz).strftime(DATETIME_INPUT_FORMAT) if millis is not None else ""
 
     def moment(millis: int | None) -> str:
+        """相对今天的时间文案，如 ``今天 14:00``；None 显示占位符。"""
         return format_moment(millis, now_millis(), tz) if millis is not None else EMPTY_DISPLAY
 
     def clock(millis: int | None) -> str:
+        """只显示时分，如 ``14:00``；None 显示占位符。"""
         return to_local(millis, tz).strftime(CLOCK_FORMAT) if millis is not None else EMPTY_DISPLAY
 
     def short_time(millis: int | None) -> str:
+        """不带年份的短时间，如 ``12-18 14:00``；None 显示占位符。"""
         return to_local(millis, tz).strftime(SHORT_TIME_FORMAT) if millis is not None else EMPTY_DISPLAY
 
     templates.env.globals["page_url"] = page_url
+    templates.env.globals["form_limits"] = FORM_LIMITS
+    templates.env.globals["MICRO_USD_PER_USD"] = MICRO_USD_PER_USD
     templates.env.filters["display_time"] = display_time
     templates.env.filters["moment"] = moment
     templates.env.filters["clock"] = clock
@@ -125,7 +135,6 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     templates.env.filters["label"] = label
     templates.env.filters["kind_label"] = kind_label
     templates.env.filters["sort_label"] = sort_label
-    templates.env.filters["mask_email"] = mask_email
     templates.env.filters["badge_variant"] = badge_variant
     templates.env.filters["usd"] = usd
     return templates

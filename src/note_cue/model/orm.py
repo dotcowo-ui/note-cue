@@ -158,6 +158,7 @@ class NotificationLog(Base):
     """推送记录；``dedup_key`` 唯一，保证同一提醒不会重复发送。"""
 
     __tablename__ = "notification_log"
+    __table_args__ = (Index("idx_notification_log_item", "item_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     dedup_key: Mapped[str] = mapped_column(String(DEDUP_KEY_LENGTH), unique=True)

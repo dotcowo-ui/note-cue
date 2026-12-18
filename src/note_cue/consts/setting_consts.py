@@ -25,12 +25,31 @@ class SettingKey(StrEnum):
     UI_LAYOUT = "ui_layout"
     UI_DEFAULT_HOME = "ui_default_home"
     CALENDAR_SHOW_IGNORED = "calendar_show_ignored"
+    SESSION_VERSION = "session_version"
+    """看板会话版本号；登出时递增，之前签发的 Cookie 随之失效。"""
 
 
 SECRET_SETTING_KEYS = frozenset(
     {SettingKey.LLM_API_KEY, SettingKey.SMTP_PASSWORD, SettingKey.BARK_KEY, SettingKey.LLBOT_WEBUI_PASSWORD}
 )
 """这些设置项加密后入库，页面上从不回显。"""
+UI_SETTING_KEYS = frozenset({SettingKey.UI_LAYOUT, SettingKey.UI_DEFAULT_HOME, SettingKey.CALENDAR_SHOW_IGNORED})
+"""读外观偏好只需要这几项，不必把邮件模板和密文一起读出来。"""
+LLM_SETTING_KEYS = frozenset(
+    {SettingKey.LLM_API_KEY, SettingKey.LLM_BASE_URL, SettingKey.LLM_MODEL, SettingKey.LLM_DAILY_BUDGET_USD}
+)
+SMTP_SETTING_KEYS = frozenset(
+    {
+        SettingKey.SMTP_HOST,
+        SettingKey.SMTP_PORT,
+        SettingKey.SMTP_SECURITY,
+        SettingKey.SMTP_USER,
+        SettingKey.SMTP_PASSWORD,
+    }
+)
+BARK_SETTING_KEYS = frozenset({SettingKey.BARK_KEY, SettingKey.BARK_SERVER})
+MAIL_SETTING_KEYS = frozenset({SettingKey.MAIL_TO, SettingKey.MAIL_ENABLED})
+INITIAL_SESSION_VERSION = 0
 
 
 class SecretSource(StrEnum):

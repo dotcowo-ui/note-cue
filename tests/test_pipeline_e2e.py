@@ -1,6 +1,7 @@
 """端到端：模拟 OneBot 服务端回放合成样例 → 落库 → 预筛 → 聚合 → 假模型判断 → 事务 → 推送。"""
 
 import asyncio
+import secrets
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -25,7 +26,9 @@ from tests.fakes import DEFAULT_JUDGEMENT, RuleCompleter
 from tests.test_notify_service import RecordingNotifier
 
 TZ = ZoneInfo("Asia/Shanghai")
-TOKEN = "e2e-token"
+TOKEN_BYTES = 16
+TOKEN = secrets.token_urlsafe(TOKEN_BYTES)
+"""OneBot access token：运行时生成，仓库里不出现像凭据的字面量。"""
 TIMEOUT_SECONDS = 10
 
 

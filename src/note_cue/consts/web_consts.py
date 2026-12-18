@@ -233,3 +233,32 @@ SECURITY_HEADERS = {
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
+
+# ---------- 安全加固（W3）：只追加，不改上面的常量 ----------
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+"""请求体总大小上限（字节），超出返回 413。
+
+最大的合法表单是邮件模板：最长 65536 个字符，全是 4 字节 UTF-8 字符且全部被百分号编码时约 768 KB，
+再加上 CSRF 等字段，1 MB 留足余量。"""
+PERMISSIONS_POLICY_HEADER = "Permissions-Policy"
+PERMISSIONS_POLICY = (
+    "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), "
+    "geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), "
+    "picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), usb=(), xr-spatial-tracking=()"
+)
+"""看板用不到这些浏览器能力，一律关闭。"""
+CACHE_CONTROL_HEADER = "Cache-Control"
+HTML_CACHE_CONTROL = "no-store"
+"""HTML 页面含登录后的数据，不让浏览器或中间缓存保存。"""
+HTML_MEDIA_TYPE = "text/html"
+HSTS_HEADER = "Strict-Transport-Security"
+HSTS_VALUE = "max-age=31536000"
+"""只在 ``WEB_HTTPS_ONLY`` 开启时下发；不带 includeSubDomains，避免影响同域名下的其他服务。"""
+STATIC_CACHE_CONTROL = "public, max-age=600"
+"""静态资源缓存 10 分钟，过期后靠 ETag 条件请求重验证；文件名不带哈希，所以不能设太长。"""
+GZIP_MINIMUM_BYTES = 500
+"""小于这个大小的响应不压缩。"""
+SESSION_VERSION_KEY = "session_version"
+"""会话里记录登录时的会话版本号；与库里的当前值不一致（登出过）即视为失效。"""
+CALENDAR_MAX_FAILURES = 10
+"""同一来源猜错日历 token 的次数上限，达到后锁定 ``LOGIN_LOCK_SECONDS``。"""

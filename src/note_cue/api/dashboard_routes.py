@@ -62,10 +62,10 @@ from note_cue.service.errors import InvalidInputError
 from note_cue.service.mail_template_service import (
     MailTemplateError,
     default_template,
-    normalize_template,
-    render_template,
+    normalize_template_async,
+    render_template_async,
 )
-from note_cue.service.settings_service import UiPreferences
+from note_cue.service.settings_service import SecretReentryRequiredError, UiPreferences
 
 router = APIRouter()
 protected = APIRouter(dependencies=[Depends(require_login)])
@@ -82,6 +82,9 @@ LLM_CHECK_NOTICES = {
 }
 
 UNKNOWN_CLIENT = "unknown"
+HTTP_OK = 200
+REENTER_MESSAGE = "地址变了，请重新填写密钥"
+"""服务地址换了而密钥栏留空时的提示：旧密钥不会跟着发往新地址。"""
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -106,14 +109,15 @@ async def login(
         login_limiter.record_failure(client)
         return await render_page(request, "login.html", {"error": "口令错误"}, HTTP_UNAUTHORIZED)
     login_limiter.reset(client)
-    start_session(request)
+    start_session(request, await get_context(request).app_settings.get_session_version())
     return redirect("/")
 
 
 @protected.post("/logout")
 async def logout(request: Request, csrf: CsrfField) -> RedirectResponse:
-    """退出登录。"""
+    """退出登录：会话版本号加一，登出前复制走的 Cookie 也一并失效（所有设备都需要重新登录）。"""
     verify_csrf(request, csrf)
+    await get_context(request).app_settings.bump_session_version()
     request.session.clear()
     return redirect("/login")
 
@@ -122,14 +126,15 @@ async def logout(request: Request, csrf: CsrfField) -> RedirectResponse:
 async def group_list(request: Request) -> HTMLResponse:
     """群分级管理页：各群分级与近几天消息量，另带今日模型用量与每日预算。"""
     context = get_context(request)
+    page_settings = await context.app_settings.get_groups_page_settings()
     values = {
         "groups": await context.dashboard.list_groups(),
         "tiers": list(GroupTier),
         "stats": await context.dashboard.stats(),
-        "daily_budget_usd": await context.app_settings.get_daily_budget(),
+        "daily_budget_usd": page_settings.daily_budget_usd,
         "nav": NavKey.GROUPS,
     }
-    return await render_page(request, "groups.html", values)
+    return await render_page(request, "groups.html", values, ui=page_settings.ui)
 
 
 @protected.post("/groups/{group_id}/tier")
@@ -168,9 +173,21 @@ async def _render_settings(
     notice: SettingsNotice | None,
     template_draft: str | None = None,
     template_error: str = "",
+    *,
+    secret_error: str = "",
+    status_code: int = HTTP_OK,
 ) -> HTMLResponse:
+    """渲染设置页。设置项（含外观偏好、邮件模板）一次查询读出。
+
+    Args:
+        template_draft: 保存失败时留在编辑框里的模板草稿。
+        template_error: 模板错误说明。
+        secret_error: 需要重新填写密钥时的提示。
+        status_code: HTTP 状态码。
+    """
     context = get_context(request)
-    saved_template = await context.app_settings.get_mail_template()
+    overview = await context.app_settings.overview()
+    saved_template = overview.mail_template
     return await render_page(
         request,
         "settings.html",
@@ -178,7 +195,8 @@ async def _render_settings(
             "mail_template": template_draft if template_draft is not None else saved_template or default_template(),
             "is_custom_template": bool(saved_template.strip()),
             "template_error": template_error,
-            "overview": await context.app_settings.overview(),
+            "secret_error": secret_error,
+            "overview": overview,
             "mail_logs": await context.app_settings.list_recent_mail_logs(),
             "smtp_securities": list(SmtpSecurity),
             "notice": notice,
@@ -196,7 +214,13 @@ async def _render_settings(
             },
             "nav": NavKey.SETTINGS,
         },
+        status_code,
+        ui=overview.ui,
     )
+
+
+async def _reenter_secret_page(request: Request, tab: SettingsTab) -> HTMLResponse:
+    return await _render_settings(request, tab, None, secret_error=REENTER_MESSAGE, status_code=HTTP_BAD_REQUEST)
 
 
 CheckboxField = Annotated[str, Form(max_length=CHECKBOX_LENGTH)]
@@ -227,7 +251,7 @@ async def update_llm_settings(
     daily_budget_usd: Annotated[str, Form(max_length=NUMBER_FIELD_LENGTH)],
     api_key: SecretField = "",
     clear_api_key: CheckboxField = "",
-) -> RedirectResponse:
+) -> Response:
     """保存模型设置。API Key 留空保持不变，勾选清除则删除看板上保存的 Key。"""
     verify_csrf(request, csrf)
     try:
@@ -240,7 +264,10 @@ async def update_llm_settings(
         )
     except ValidationError:
         return _settings_redirect(SettingsNotice.INVALID, SettingsTab.LLM)
-    await get_context(request).app_settings.update_llm_settings(form.to_update())
+    try:
+        await get_context(request).app_settings.update_llm_settings(form.to_update())
+    except SecretReentryRequiredError:
+        return await _reenter_secret_page(request, SettingsTab.LLM)
     return _settings_redirect(SettingsNotice.SAVED, SettingsTab.LLM)
 
 
@@ -281,7 +308,7 @@ async def update_smtp_settings(
     smtp_user: Annotated[str, Form(max_length=MAX_EMAIL_LENGTH)] = "",
     smtp_password: SecretField = "",
     clear_smtp_password: CheckboxField = "",
-) -> RedirectResponse:
+) -> Response:
     """保存 SMTP 设置。授权码留空保持不变。"""
     verify_csrf(request, csrf)
     try:
@@ -295,7 +322,10 @@ async def update_smtp_settings(
         )
     except ValidationError:
         return _settings_redirect(SettingsNotice.INVALID, SettingsTab.MAIL)
-    await get_context(request).app_settings.update_smtp_settings(form.to_update())
+    try:
+        await get_context(request).app_settings.update_smtp_settings(form.to_update())
+    except SecretReentryRequiredError:
+        return await _reenter_secret_page(request, SettingsTab.MAIL)
     return _settings_redirect(SettingsNotice.SAVED, SettingsTab.MAIL)
 
 
@@ -326,7 +356,7 @@ async def update_mail_template(
     verify_csrf(request, csrf)
     context = get_context(request)
     try:
-        normalized = normalize_template(template, context.settings.tz)
+        normalized = await normalize_template_async(template, context.settings.tz)
     except MailTemplateError as exc:
         return await _render_settings(request, SettingsTab.MAIL, SettingsNotice.TEMPLATE_INVALID, template, str(exc))
     await context.app_settings.update_mail_template(normalized)
@@ -350,7 +380,7 @@ async def preview_mail_template(request: Request, csrf: CsrfField, template: Tem
     verify_csrf(request, csrf)
     context = get_context(request)
     try:
-        html = render_template(template or default_template(), await context.notify.preview_context())
+        html = await render_template_async(template or default_template(), await context.notify.preview_context())
     except MailTemplateError as exc:
         return await render_page(request, "error.html", {"message": f"模板无法渲染：{exc}"}, HTTP_BAD_REQUEST)
     return HTMLResponse(html, headers={CSP_HEADER: MAIL_PREVIEW_CSP})
@@ -363,7 +393,7 @@ async def update_bark_settings(
     bark_server: Annotated[str, Form(max_length=MAX_URL_LENGTH)],
     bark_key: SecretField = "",
     clear_bark_key: CheckboxField = "",
-) -> RedirectResponse:
+) -> Response:
     """保存 Bark 设置。设备 key 留空保持不变。"""
     verify_csrf(request, csrf)
     try:
@@ -372,7 +402,10 @@ async def update_bark_settings(
         )
     except ValidationError:
         return _settings_redirect(SettingsNotice.INVALID, SettingsTab.BARK)
-    await get_context(request).app_settings.update_bark_settings(form.to_update())
+    try:
+        await get_context(request).app_settings.update_bark_settings(form.to_update())
+    except SecretReentryRequiredError:
+        return await _reenter_secret_page(request, SettingsTab.BARK)
     return _settings_redirect(SettingsNotice.SAVED, SettingsTab.BARK)
 
 

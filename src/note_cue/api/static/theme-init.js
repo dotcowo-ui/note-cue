@@ -7,6 +7,9 @@
   var DENSITY_KEY = "note-cue-density";
   var DENSITY_VALUES = ["compact", "comfortable", "spacious"];
   var DEFAULT_DENSITY = "comfortable";
+  // 强调色白名单，与设置页的色板一致；非法值回落默认色，设置页也就能标出选中项
+  var ACCENT_VALUES = ["neutral", "blue", "violet", "cyan", "green", "amber", "orange", "rose"];
+  var DEFAULT_ACCENT = "blue";
   var root = document.documentElement;
   var preference = null;
   var accent = null;
@@ -26,8 +29,6 @@
   var theme = preference === "system" ? (isSystemDark ? "dark" : "light") : preference;
   root.setAttribute("data-theme-pref", preference);
   root.setAttribute("data-theme", theme);
-  if (accent && /^[a-z]+$/.test(accent)) {
-    root.setAttribute("data-accent", accent);
-  }
+  root.setAttribute("data-accent", ACCENT_VALUES.indexOf(accent) >= 0 ? accent : DEFAULT_ACCENT);
   root.setAttribute("data-density", DENSITY_VALUES.indexOf(density) >= 0 ? density : DEFAULT_DENSITY);
 })();
