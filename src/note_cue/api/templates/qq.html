@@ -3,15 +3,19 @@
 {% block title %}QQ 接入 · note-cue{% endblock %}
 {% block styles %}<link rel="stylesheet" href="/static/css/settings.css">{% endblock %}
 {% set NOTICES = {
-  'token_submitted': ('success', 'Auth Token 已提交', 'LLBot 正在校验，通过后这里会出现登录二维码。'),
-  'password_saved': ('success', '口令已保存', '已改用新的 LLBot 管理口令。'),
+  'token_submitted': ('success', 'Auth Token 已提交', 'LLBot 正在校验，下方「Auth Token」卡片会显示结果。'),
+  'password_saved': ('success', '管理口令已保存', '已改用看板保存的口令；LLBot 锁定期间会等解锁后再发送。'),
+  'password_cleared': ('success', '已清除看板保存的口令', '改用自动读取 LLBot 的口令文件。'),
+  'confirm_required': ('destructive', '需要确认', '当前已登录，更换 Auth Token 前请勾选确认。'),
   'qrcode_refreshed': ('success', '已换新二维码', '请用手机 QQ 扫码。'),
   'quick_login_started': ('success', '正在登录', '登录成功后页面会自动刷新。'),
   'logged_out': ('success', '已退出', '可以扫码登录其他账号了。'),
   'invalid': ('destructive', '内容不合法', '请检查后重新填写，不要包含空格或换行。'),
   'llbot_failed': ('destructive', 'LLBot 没有完成操作', '请稍后再试；下方状态里可能有具体原因。'),
 } %}
-{% set POLLING_STAGES = ('checking_auth_token', 'need_scan', 'unreachable') %}
+{% set POLLING_STAGES = ('checking_auth_token', 'need_scan', 'unreachable', 'webui_locked') %}
+{% set TOKEN_STAGES = ('need_auth_token', 'checking_auth_token', 'need_scan', 'online') %}
+{% set lock_minutes = view.locked_minutes or view.password.locked_minutes %}
 {% macro csrf_field() -%}
 <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
 {%- endmacro %}
@@ -36,7 +40,9 @@
       <div class="pk-card-action">
         {% if view.stage == 'online' %}<span class="pk-badge" data-variant="success">已登录</span>
         {% elif view.stage == 'unreachable' %}<span class="pk-badge" data-variant="destructive">连不上 LLBot</span>
-        {% elif view.stage == 'webui_password_rejected' %}<span class="pk-badge" data-variant="destructive">口令不一致</span>
+        {% elif view.stage == 'webui_password_rejected' %}<span class="pk-badge" data-variant="destructive">管理口令被拒绝</span>
+        {% elif view.stage == 'webui_password_required' %}<span class="pk-badge" data-variant="warning">需要管理口令</span>
+        {% elif view.stage == 'webui_locked' %}<span class="pk-badge" data-variant="destructive">管理接口已锁定</span>
         {% elif view.stage == 'checking_auth_token' %}<span class="pk-badge" data-variant="secondary">校验中</span>
         {% else %}<span class="pk-badge" data-variant="warning">未登录</span>{% endif %}
       </div>
@@ -51,35 +57,19 @@
       {% elif view.stage == 'unreachable' %}
         <p>没有连上 LLBot 的管理接口。请确认 LLBot 已启动：<code class="mono">docker compose --profile llbot up -d llbot</code>。连上后本页会自动刷新。</p>
       {% elif view.stage == 'webui_password_rejected' %}
-        {% if view.is_locked %}
-        <p>LLBot 因口令连续错误暂时锁定了管理接口，请等锁定结束（最长 1 小时）后刷新本页。</p>
-        {% else %}
-        <p>这个 LLBot 之前被设置过别的管理口令。请填入那个口令（在 LLBot 数据目录的 <code class="mono">webui_token.txt</code> 里），note-cue 会加密保存。</p>
-        <form method="post" action="/qq/password" class="form-grid">
-          {{ csrf_field() }}
-          <div class="form-field">
-            <label class="pk-label" for="password">LLBot 管理口令</label>
-            <input class="pk-input" id="password" type="password" name="password" required maxlength="{{ max_token_length }}" autocomplete="off">
-          </div>
-          <div class="form-actions"><button type="submit" class="pk-btn">保存</button></div>
-        </form>
-        {% endif %}
+        <p>LLBot 拒绝了 note-cue 能拿到的管理口令，note-cue 不会再拿同一个口令重试。请在下方「LLBot 管理口令」卡片里填写正确的口令。</p>
+      {% elif view.stage == 'webui_password_required' %}
+        <p>LLBot 已经设置了管理口令，但 note-cue 还没有拿到。请在下方「LLBot 管理口令」卡片里填写。</p>
+      {% elif view.stage == 'webui_locked' %}
+        <p>LLBot 的管理接口锁定中，剩余约 {{ lock_minutes }} 分钟。到点后本页会自动恢复，详见下方「LLBot 管理口令」卡片。</p>
       {% elif view.stage == 'need_auth_token' %}
-        <p>先在 <a class="link" href="https://auth.luckylillia.com" target="_blank" rel="noopener noreferrer">auth.luckylillia.com</a> 获取 Auth Token，填到下面。Token 交给 LLBot 保存和校验，note-cue 不保存它。</p>
-        <form method="post" action="/qq/token" class="form-grid">
-          {{ csrf_field() }}
-          <div class="form-field">
-            <label class="pk-label" for="auth_token">Auth Token</label>
-            <input class="pk-input mono" id="auth_token" type="password" name="auth_token" required maxlength="{{ max_token_length }}" autocomplete="off" placeholder="粘贴 Auth Token">
-          </div>
-          <div class="form-actions"><button type="submit" class="pk-btn">验证并保存</button></div>
-        </form>
+        <p>先在 <a class="link" href="https://auth.luckylillia.com" target="_blank" rel="noopener noreferrer">auth.luckylillia.com</a> 获取 Auth Token，填到下方「Auth Token」卡片。Token 交给 LLBot 保存和校验，note-cue 不保存它。</p>
       {% elif view.stage == 'checking_auth_token' %}
         <p>LLBot 正在校验 Auth Token，通常几秒钟，完成后本页会自动刷新。</p>
       {% elif view.stage == 'need_scan' %}
         <p>用要接入的 QQ 号（可以先用小号）在手机 QQ 里扫码登录。登录成功后本页会自动刷新。</p>
       {% endif %}
-      {% if view.message %}
+      {% if view.message and view.stage == 'unreachable' %}
       <div class="pk-alert" data-variant="warning" role="status">
         {{ icon('alert') }}
         <div class="pk-alert-title">LLBot 的提示</div>
@@ -130,5 +120,105 @@
   </section>
   {% endif %}
   {% endif %}
+
+  {% if view.stage in TOKEN_STAGES %}
+  <section class="pk-card qq-card" id="auth-token">
+    <div class="pk-card-header">
+      <div class="pk-card-title">Auth Token</div>
+      <div class="pk-card-description">LLBot 访问签名服务用的凭据，在 <a class="link" href="https://auth.luckylillia.com" target="_blank" rel="noopener noreferrer">auth.luckylillia.com</a> 获取。它交给 LLBot 保存和校验，note-cue 不保存、不显示。</div>
+      <div class="pk-card-action">
+        {% if not view.has_auth_token %}<span class="pk-badge" data-variant="warning">未填写</span>
+        {% elif view.token_validation == 'valid' %}<span class="pk-badge" data-variant="success">有效</span>
+        {% elif view.token_validation in ('invalid', 'error') %}<span class="pk-badge" data-variant="destructive">{{ token_validation_label or '无效' }}</span>
+        {% else %}<span class="pk-badge" data-variant="secondary">{{ token_validation_label or '校验中' }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="pk-card-content form-grid">
+      {% if view.message and view.stage != 'online' %}
+      <div class="pk-alert" data-variant="warning" role="status">
+        {{ icon('alert') }}
+        <div class="pk-alert-title">LLBot 的提示</div>
+        <div class="pk-alert-description">{{ view.message }}</div>
+      </div>
+      {% endif %}
+      {% if view.has_auth_token %}
+      <p class="settings-prose">更换后 LLBot 会保存新 Token 并重新校验。已登录时不会断开当前登录，也不需要重新扫码；新 Token 在下次登录或断线重连时才用上。新 Token 如果无效，当前登录暂时不受影响，但之后断线重连可能失败，需要再换一个有效的 Token。</p>
+      {% endif %}
+      <form method="post" action="/qq/token" class="form-grid">
+        {{ csrf_field() }}
+        <div class="form-field">
+          <label class="pk-label" for="auth_token">{{ '新的 Auth Token' if view.has_auth_token else 'Auth Token' }}</label>
+          <input class="pk-input mono" id="auth_token" type="password" name="auth_token" required maxlength="{{ max_token_length }}" autocomplete="off" placeholder="粘贴 Auth Token">
+        </div>
+        {% if view.stage == 'online' %}
+        <label class="setting-check"><input class="pk-checkbox" type="checkbox" name="confirm_replace" required> 我已了解：当前账号已登录，确认更换 Auth Token</label>
+        {% endif %}
+        <div class="form-actions"><button type="submit" class="pk-btn"{% if view.has_auth_token %} data-variant="outline"{% endif %}>{{ '更换 Token' if view.has_auth_token else '验证并保存' }}</button></div>
+      </form>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="pk-card qq-card" id="webui-password">
+    <div class="pk-card-header">
+      <div class="pk-card-title">LLBot 管理口令</div>
+      <div class="pk-card-description">note-cue 访问 LLBot 管理接口用的口令（也就是 LLBot WebUI 的登录口令），和 Auth Token 不是一回事。看板上填写的优先；没填写时自动读取 LLBot 数据目录里的 <code class="mono">webui_token.txt</code>。</div>
+      <div class="pk-card-action"><span class="pk-badge" data-variant="{{ 'secondary' if view.password.source != 'llbot_password_unset' else 'warning' }}">{{ password_source_label }}</span></div>
+    </div>
+    <div class="pk-card-content form-grid">
+      <dl class="qq-fields">
+        <dt>当前使用</dt><dd>{{ password_source_label }}</dd>
+      </dl>
+      {% if lock_minutes %}
+      <div class="pk-alert" data-variant="destructive" role="status">
+        {{ icon('alert') }}
+        <div class="pk-alert-title">管理接口已锁定，剩余约 {{ lock_minutes }} 分钟</div>
+        <div class="pk-alert-description">LLBot 在口令连续错误 4 次后（不分来源）会锁定管理接口 1 小时。锁定期间 note-cue 不再向 LLBot 发请求，到点后自动恢复；下面的表单照常可用，保存的口令等解锁后才发送。想立刻解除，可以重启 LLBot 容器：<code class="mono">docker compose --profile llbot restart llbot</code>（锁定计数只在 LLBot 内存里）。重启后 QQ 可能需要重新登录。</div>
+      </div>
+      {% endif %}
+      {% if view.password.is_stored_unreadable %}
+      <div class="pk-alert" data-variant="warning" role="status">
+        {{ icon('alert') }}
+        <div class="pk-alert-title">保存的口令无法解密</div>
+        <div class="pk-alert-description">保存的口令无法解密（SESSION_SECRET 变过），请重新填写，或改回原来的 SESSION_SECRET。在那之前 note-cue 不会生成新口令，也不会覆盖它。</div>
+      </div>
+      {% endif %}
+      {% if view.password.is_stored_rejected %}
+      <div class="pk-alert" data-variant="warning" role="status">
+        {{ icon('alert') }}
+        {% if view.password.source == 'llbot_password_file' %}
+        <div class="pk-alert-title">看板保存的口令已被 LLBot 拒绝，当前使用自动读取的口令</div>
+        <div class="pk-alert-description">可以清除看板保存的口令，或填写正确的口令。</div>
+        {% else %}
+        <div class="pk-alert-title">看板保存的口令已被 LLBot 拒绝</div>
+        <div class="pk-alert-description">note-cue 不会再拿它重试。请填写正确的口令（在 LLBot 数据目录的 <code class="mono">webui_token.txt</code> 里）。</div>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if view.password.is_file_rejected %}
+      <div class="pk-alert" data-variant="warning" role="status">
+        {{ icon('alert') }}
+        <div class="pk-alert-title">自动读取的口令也被 LLBot 拒绝</div>
+        <div class="pk-alert-description">请确认 LLBOT_WEBUI_PASSWORD_FILE 指向 LLBot 正在使用的口令文件，或在下面填写口令。</div>
+      </div>
+      {% endif %}
+      {% if view.stage == 'webui_password_required' %}
+      <p class="settings-prose">LLBot 已设置管理口令，note-cue 不会去猜。请填入那个口令（在 LLBot 数据目录的 <code class="mono">webui_token.txt</code> 里），或让 LLBOT_WEBUI_PASSWORD_FILE 指向这个文件。</p>
+      {% endif %}
+      <form method="post" action="/qq/password" class="form-grid">
+        {{ csrf_field() }}
+        <div class="form-field">
+          <label class="pk-label" for="password">{{ '更换管理口令' if view.password.has_stored else '填写管理口令' }}</label>
+          <input class="pk-input" id="password" type="password" name="password" required maxlength="{{ max_token_length }}" autocomplete="off">
+        </div>
+        <div class="form-actions"><button type="submit" class="pk-btn">保存</button></div>
+      </form>
+    </div>
+    {% if view.password.has_stored %}
+    <div class="pk-card-footer form-actions">
+      <form method="post" action="/qq/password/clear">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">清除看板保存的口令，改用自动读取</button></form>
+    </div>
+    {% endif %}
+  </section>
 </div>
 {% endblock %}

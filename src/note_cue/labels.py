@@ -3,6 +3,7 @@
 from note_cue.consts.calendar_consts import CalendarSyncState
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatus, Urgency
+from note_cue.consts.llbot_consts import AuthTokenValidation, WebuiPasswordSource
 from note_cue.consts.notify_consts import NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.web_consts import (
@@ -47,6 +48,21 @@ LABELS: dict[str, str] = {
     SmtpSecurity.STARTTLS: "STARTTLS（通常 587 端口）",
     SmtpSecurity.PLAIN: "不加密（仅本机调试）",
 }
+WEBUI_PASSWORD_SOURCE_LABELS: dict[str, str] = {
+    WebuiPasswordSource.DASHBOARD: "看板填写",
+    WebuiPasswordSource.FILE: "自动读取文件",
+    WebuiPasswordSource.GENERATED: "note-cue 生成",
+    WebuiPasswordSource.UNSET: "未配置",
+}
+"""LLBot 管理口令当前使用的来源。"""
+TOKEN_VALIDATION_LABELS: dict[str, str] = {
+    AuthTokenValidation.IDLE: "未校验",
+    AuthTokenValidation.VALIDATING: "校验中",
+    AuthTokenValidation.VALID: "有效",
+    AuthTokenValidation.INVALID: "无效",
+    AuthTokenValidation.ERROR: "校验失败，LLBot 会自动重试",
+}
+"""Auth Token 校验状态单独成表：invalid、valid 等取值与其他枚举可能重名。"""
 KIND_LABELS: dict[str, str] = {
     NotifyKind.IMMEDIATE: "即时推送",
     NotifyKind.RESCHEDULED: "改期通知",
