@@ -3,6 +3,8 @@
 import hashlib
 import logging
 import re
+import unicodedata
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -10,12 +12,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from note_cue.clock import from_local, now_millis
+from note_cue.clock import day_key, from_local, now_millis
 from note_cue.consts.item_consts import (
     ACTIVE_STATUSES,
     FALLBACK_TITLE_LENGTH,
     FINGERPRINT_LENGTH,
     IMMEDIATE_WINDOW_HOURS,
+    ITEM_TIME_MAX_DAYS_AFTER_SENT,
+    ITEM_TIME_MIN_DAYS_BEFORE_SENT,
     LOW_CONFIDENCE_THRESHOLD,
     MAX_SUMMARY_LENGTH,
     MERGE_LOOKBACK_DAYS,
@@ -42,6 +46,18 @@ logger = logging.getLogger(__name__)
 DISCUSSION_SEPARATOR = "\n--- 群内讨论 ---\n"
 UNREADABLE_NOTICE_HINT = "（通知只有图片 / 文件 / 转发，内容需到群里查看原消息）"
 _NORMALIZE_PATTERN = re.compile(r"[\s\W_]+", re.UNICODE)
+_CHINESE_DIGITS = {**{char: value for value, char in enumerate("零一二三四五六七八九")}, "〇": 0, "两": 2}
+_CHINESE_UNITS = {"十": 10, "百": 100, "千": 1000}
+_CHINESE_NUMERAL = "[零〇一二两三四五六七八九十百千]+"
+_ORDINAL_SUFFIX = "[次期周章节届轮批讲课号单元]"
+_TITLE_NUMBER_PATTERN = re.compile(
+    rf"\d+|(?<=第){_CHINESE_NUMERAL}|{_CHINESE_NUMERAL}(?={_ORDINAL_SUFFIX})",
+    re.UNICODE,
+)
+"""标题里的数字与序号：阿拉伯数字，以及「第三」「三次」这类中文序数里的数字部分。"""
+
+ItemChangeHook = Callable[[AsyncSession, NoticeItem | None, UpsertChange], Awaitable[None]]
+"""写入事务后、提交之前的回调：和事务写在同一个数据库事务里（标记消息已处理、排队推送）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,14 +74,27 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:FINGERPRINT_LENGTH]
 
 
-def parse_local_time(value: str | None, tz: ZoneInfo) -> int | None:
-    """解析模型输出的 ``YYYY-MM-DD HH:MM`` 本地时间；格式不对返回 None。"""
+def parse_local_time(value: str | None, tz: ZoneInfo, sent_at: int) -> int | None:
+    """解析模型输出的 ``YYYY-MM-DD HH:MM`` 本地时间。
+
+    格式不对，或不在 [消息发出时间 - ``ITEM_TIME_MIN_DAYS_BEFORE_SENT`` 天,
+    消息发出时间 + ``ITEM_TIME_MAX_DAYS_AFTER_SENT`` 天] 之内的，一律当作没有时间：
+    群里有人诱导模型写出 ``0001-01-01`` 这样的时间时，不让它进库。
+
+    Args:
+        value: 模型输出的时间文本。
+        tz: 本地时区。
+        sent_at: 消息发出时间（毫秒时间戳），作为合理范围的参照。
+    """
     if not value:
         return None
     try:
-        return from_local(datetime.strptime(value.strip(), LLM_DATETIME_FORMAT), tz)
-    except ValueError:
+        parsed = from_local(datetime.strptime(value.strip(), LLM_DATETIME_FORMAT), tz)
+    except (ValueError, OverflowError):
         return None
+    earliest = sent_at - ITEM_TIME_MIN_DAYS_BEFORE_SENT * MILLIS_PER_DAY
+    latest = sent_at + ITEM_TIME_MAX_DAYS_AFTER_SENT * MILLIS_PER_DAY
+    return parsed if earliest <= parsed <= latest else None
 
 
 def title_similarity(left: str, right: str) -> float:
@@ -80,6 +109,47 @@ def title_containment(left: str, right: str) -> float:
         return 0.0
     matched = sum(block.size for block in SequenceMatcher(None, left, right).get_matching_blocks())
     return matched / shorter
+
+
+def _chinese_to_int(numeral: str) -> int:
+    """把「三」「十二」「二十」「一百零五」这类简单中文数字换成整数。"""
+    total, current = 0, 0
+    for char in numeral:
+        if char in _CHINESE_DIGITS:
+            current = _CHINESE_DIGITS[char]
+            continue
+        total += (current or 1) * _CHINESE_UNITS[char]
+        current = 0
+    return total + current
+
+
+def title_numbers(title: str) -> tuple[int, ...]:
+    """标题里的数字与序号，按出现顺序；全角数字、中文序数都换成整数（「第三次」与「第3次」相同）。"""
+    normalized = unicodedata.normalize("NFKC", title)
+    numbers: list[int] = []
+    for match in _TITLE_NUMBER_PATTERN.finditer(normalized):
+        token = match.group()
+        numbers.append(int(token) if token.isdecimal() else _chinese_to_int(token))
+    return tuple(numbers)
+
+
+def differs_only_in_numbers(left: str, right: str) -> bool:
+    """两个标题去掉数字后几乎一样、而数字不同：多半是同一系列里的不同几次（第 3 次与第 4 次作业），不是同一件事。
+
+    只有一边带数字时不算（如「班会」与「班会改到 12 月 20 日」），交给其他规则判断。
+    """
+    left_numbers, right_numbers = title_numbers(left), title_numbers(right)
+    if not left_numbers or not right_numbers or left_numbers == right_numbers:
+        return False
+    left_rest = _TITLE_NUMBER_PATTERN.sub("", unicodedata.normalize("NFKC", left))
+    right_rest = _TITLE_NUMBER_PATTERN.sub("", unicodedata.normalize("NFKC", right))
+    return title_similarity(left_rest, right_rest) >= TITLE_SIMILARITY_THRESHOLD
+
+
+def is_time_compatible(item: NoticeItem, draft: NoticeItem) -> bool:
+    """新判断给出的时间与已有事务不冲突：每个时间要么没给，要么与已有的相同。"""
+    pairs = ((draft.start_at, item.start_at), (draft.deadline_at, item.deadline_at))
+    return all(new is None or new == old for new, old in pairs)
 
 
 def decide_urgency(
@@ -107,13 +177,21 @@ class ItemService:
         self._session_factory = session_factory
         self._tz = tz
 
-    async def upsert(self, candidate: Candidate, outcome: ClassifyOutcome) -> UpsertResult:
+    async def upsert(
+        self, candidate: Candidate, outcome: ClassifyOutcome, before_commit: ItemChangeHook | None = None
+    ) -> UpsertResult:
         """把一个候选的判断结果写入事务库。
 
         规则：模型高置信度判为无关且非直通 → 跳过；模型判定是在修改某个已有事务 → 直接更新它；
-        近期文本指纹相同 → 合并（含已忽略事务，抑制重复推送）；
-        标题相似且时间一致 → 合并；标题相似但时间不同，或模型判为安排变更且地点不同 → 改期；否则新建。
+        近期文本指纹相同 → 按时间区分（见 ``_merge_same_text``）；
+        标题相似且时间一致 → 合并；标题相似但时间不同，或模型判为安排变更且地点不同 → 改期；
+        标题只差数字 / 序号的不算相似；否则新建。
         模型失败时降级为待确认事务，宁滥勿缺。
+
+        Args:
+            candidate: 候选。
+            outcome: 模型判断结果。
+            before_commit: 写入后、提交前调用，与事务写入同时提交；跳过时也会调用（事务为 None）。
 
         Raises:
             DAOError: 数据库读写失败。
@@ -122,15 +200,20 @@ class ItemService:
         is_confident_irrelevant = (
             judgement is not None and not judgement.is_relevant and judgement.confidence >= LOW_CONFIDENCE_THRESHOLD
         )
-        if is_confident_irrelevant and not candidate.is_direct:
-            return UpsertResult(None, UpsertChange.SKIPPED)
-
         now = now_millis()
-        draft = self._build_draft(candidate, outcome, now)
         async with self._session_factory() as session:
-            result = await self._merge_or_create(session, candidate, draft, outcome, now)
+            if is_confident_irrelevant and not candidate.is_direct:
+                result = UpsertResult(None, UpsertChange.SKIPPED)
+            else:
+                draft = self._build_draft(candidate, outcome, now)
+                result = await self._merge_or_create(session, candidate, draft, outcome, now)
+            if before_commit is not None:
+                item = await item_dao.get_item(session, result.item_id) if result.item_id is not None else None
+                await before_commit(session, item, result.change)
             await session.commit()
-        logger.info("item upsert, change=%s, item_id=%s, urgency=%s", result.change, result.item_id, draft.urgency)
+        if result.change == UpsertChange.SKIPPED:
+            return result
+        logger.info("item upsert, change=%s, item_id=%s", result.change, result.item_id)
         return result
 
     async def expire_items(self) -> int:
@@ -166,8 +249,8 @@ class ItemService:
                 gmt_create=now,
                 gmt_modified=now,
             )
-        start_at = parse_local_time(judgement.start_time, self._tz)
-        deadline_at = parse_local_time(judgement.deadline, self._tz)
+        start_at = parse_local_time(judgement.start_time, self._tz, candidate.first_sent_at)
+        deadline_at = parse_local_time(judgement.deadline, self._tz, candidate.first_sent_at)
         urgency = decide_urgency(
             is_relevant=judgement.is_relevant,
             confidence=judgement.confidence,
@@ -216,18 +299,45 @@ class ItemService:
         has_text = meaningful_length(candidate.text) > 0
         if has_text:
             created_after = now - MERGE_LOOKBACK_DAYS * MILLIS_PER_DAY
-            same_text = await item_dao.find_by_fingerprint(session, draft.fingerprint, created_after)
-            if same_text is not None:
-                await self._attach(session, same_text, candidate, now)
-                return UpsertResult(same_text.id, UpsertChange.MERGED)
+            same_text = await item_dao.list_by_fingerprint(session, draft.fingerprint, created_after)
+            if same_text:
+                return await self._merge_same_text(session, same_text, candidate, draft, now)
 
         category = judgement_category(outcome)
         target = await self._find_similar(session, draft, category, now) if has_text else None
         if target is None:
-            await item_dao.insert_item(session, draft)
-            await self._attach(session, draft, candidate, now)
-            return UpsertResult(draft.id, UpsertChange.CREATED)
+            return await self._create(session, candidate, draft, now)
         return await self._apply(session, target, candidate, draft, now, is_explicit_update=False)
+
+    async def _create(self, session: AsyncSession, candidate: Candidate, draft: NoticeItem, now: int) -> UpsertResult:
+        await item_dao.insert_item(session, draft)
+        await self._attach(session, draft, candidate, now)
+        return UpsertResult(draft.id, UpsertChange.CREATED)
+
+    async def _merge_same_text(
+        self, session: AsyncSession, same_text: list[NoticeItem], candidate: Candidate, draft: NoticeItem, now: int
+    ) -> UpsertResult:
+        """近期有措辞相同（文本指纹相同）的事务时，按这次模型抽出的时间决定合并、改期还是新建。
+
+        判断依据：
+        1. 有任意一条同措辞事务的时间与这次兼容（这次没给时间，或给的与它相同）→ 同一条通知被转发到多个群，
+           并入那一条（包括已忽略的，保持「不打扰」），不推送。
+        2. 时间不兼容，且最近那条同措辞事务仍是活跃的、来源消息与这次在同一天发出 → 同一天里同一句话，
+           这次读出的时间不同，说明之前读错或通知被更正了，按改期更新它并重新通知。
+        3. 其余情况（隔天又发了同一句话，如两天都发「明天下午三点开班会」；或最近那条已被忽略）
+           → 相对时间指向的是另一天，是另一件事，新建事务。
+        """
+        compatible = next((item for item in same_text if is_time_compatible(item, draft)), None)
+        if compatible is not None:
+            await self._attach(session, compatible, candidate, now)
+            return UpsertResult(compatible.id, UpsertChange.MERGED)
+        latest = same_text[-1]
+        if latest.status in ACTIVE_STATUSES:
+            first_sent_at = await item_dao.get_first_source_sent_at(session, latest.id)
+            latest_day = day_key(first_sent_at if first_sent_at is not None else latest.gmt_create, self._tz)
+            if latest_day == day_key(candidate.first_sent_at, self._tz):
+                return await self._apply(session, latest, candidate, draft, now, is_explicit_update=False)
+        return await self._create(session, candidate, draft, now)
 
     @staticmethod
     async def _related_target(
@@ -297,7 +407,7 @@ class ItemService:
         best: NoticeItem | None = None
         best_score = 0.0
         for item in recent:
-            if not is_future_or_untimed(item, now):
+            if not is_future_or_untimed(item, now) or differs_only_in_numbers(item.title, draft.title):
                 continue
             score = title_similarity(item.title, draft.title)
             threshold = TITLE_SIMILARITY_THRESHOLD

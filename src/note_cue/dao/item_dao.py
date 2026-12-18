@@ -75,8 +75,8 @@ async def get_latest_item_id(session: AsyncSession) -> int | None:
 
 
 @wrap_dao_errors
-async def find_by_fingerprint(session: AsyncSession, fingerprint: str, created_after: int) -> NoticeItem | None:
-    """按文本指纹查找近期最早的事务。
+async def list_by_fingerprint(session: AsyncSession, fingerprint: str, created_after: int) -> list[NoticeItem]:
+    """按文本指纹列出近期的事务，按创建先后排序。
 
     包括已忽略的（抑制重复推送），不包括已过期的：每周重复的同一句通知应当是新事务。
     """
@@ -88,7 +88,17 @@ async def find_by_fingerprint(session: AsyncSession, fingerprint: str, created_a
             NoticeItem.gmt_create >= created_after,
         )
         .order_by(NoticeItem.id)
-        .limit(1)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def get_first_source_sent_at(session: AsyncSession, item_id: int) -> int | None:
+    """事务最早一条来源消息的发出时间；没有来源时为 None。"""
+    statement = (
+        select(func.min(RawMessage.sent_at))
+        .join(ItemSource, ItemSource.raw_message_id == RawMessage.id)
+        .where(ItemSource.item_id == item_id)
     )
     return await session.scalar(statement)
 
@@ -279,22 +289,33 @@ async def list_due_soon(session: AsyncSession, now: int, until: int) -> list[Not
     return list(await session.scalars(statement))
 
 
+def _created_between_where(start: int, end: int, urgencies: Sequence[str]) -> list[ColumnElement[bool]]:
+    return [
+        NoticeItem.status.in_(ACTIVE_STATUSES),
+        NoticeItem.urgency.in_(urgencies),
+        NoticeItem.gmt_create.between(start, end - 1),
+    ]
+
+
 @wrap_dao_errors
-async def list_created_between(
+async def list_latest_created_between(
     session: AsyncSession, start: int, end: int, urgencies: Sequence[str], limit: int
 ) -> list[NoticeItem]:
-    """列出某时间段内创建、指定紧急度的活跃事务（每日摘要用）。"""
+    """某时间段内创建、指定紧急度的活跃事务中最新的 ``limit`` 条，按创建时间升序返回（每日摘要用）。"""
     statement = (
         select(NoticeItem)
-        .where(
-            NoticeItem.status.in_(ACTIVE_STATUSES),
-            NoticeItem.urgency.in_(urgencies),
-            NoticeItem.gmt_create.between(start, end - 1),
-        )
-        .order_by(NoticeItem.gmt_create)
+        .where(*_created_between_where(start, end, urgencies))
+        .order_by(NoticeItem.gmt_create.desc(), NoticeItem.id.desc())
         .limit(limit)
     )
-    return list(await session.scalars(statement))
+    return list(reversed(list(await session.scalars(statement))))
+
+
+@wrap_dao_errors
+async def count_created_between(session: AsyncSession, start: int, end: int, urgencies: Sequence[str]) -> int:
+    """某时间段内创建、指定紧急度的活跃事务总数（每日摘要用）。"""
+    statement = select(func.count()).select_from(NoticeItem).where(*_created_between_where(start, end, urgencies))
+    return int(await session.scalar(statement) or 0)
 
 
 @wrap_dao_errors

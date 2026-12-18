@@ -36,6 +36,7 @@ LABELS: dict[str, str] = {
     FeedbackVerdict.RELEVANT: "相关",
     FeedbackVerdict.IRRELEVANT: "无关",
     FeedbackVerdict.CORRECTED: "已纠正",
+    NotifyResult.PENDING: "待发送",
     NotifyResult.SENT: "成功",
     NotifyResult.FAILED: "失败",
     SecretSource.DASHBOARD: "已在看板设置",

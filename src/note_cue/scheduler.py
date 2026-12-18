@@ -6,6 +6,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from note_cue.app_context import AppContext
 from note_cue.consts.notify_consts import (
+    DIGEST_MISFIRE_GRACE_SECONDS,
     EXPIRE_SCAN_MINUTES,
     NOTICE_POLL_MINUTES,
     NOTIFY_RETRY_MINUTES,
@@ -27,7 +28,11 @@ def build_scheduler(context: AppContext) -> AsyncIOScheduler:
     scheduler.add_job(context.notify.send_reminders, IntervalTrigger(minutes=REMINDER_SCAN_MINUTES), id="reminders")
     scheduler.add_job(context.notify.retry_failed, IntervalTrigger(minutes=NOTIFY_RETRY_MINUTES), id="notify_retry")
     scheduler.add_job(context.items.expire_items, IntervalTrigger(minutes=EXPIRE_SCAN_MINUTES), id="expire")
+    # 摘要一天只触发一次：到点时进程正在重启或事件循环被占住，默认 1 秒的宽限会让当天整份摘要都不发
     scheduler.add_job(
-        context.notify.send_digest, CronTrigger(hour=context.settings.digest_hour, timezone=tz), id="digest"
+        context.notify.send_digest,
+        CronTrigger(hour=context.settings.digest_hour, timezone=tz),
+        id="digest",
+        misfire_grace_time=DIGEST_MISFIRE_GRACE_SECONDS,
     )
     return scheduler

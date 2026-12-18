@@ -7,17 +7,19 @@ from dataclasses import asdict, dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from note_cue.clock import now_millis
-from note_cue.consts.item_consts import LOW_CONFIDENCE_THRESHOLD, UpsertChange, Urgency
+from note_cue.consts.item_consts import UpsertChange
+from note_cue.consts.llm_consts import LLM_REQUEST_RETRY_DELAYS_SECONDS, MAX_LLM_REQUEST_ROUNDS
 from note_cue.consts.message_consts import MAX_CONVERSATION_MILLIS
-from note_cue.consts.notify_consts import EVERY_ITEM_CHANNELS, NotifyKind
-from note_cue.dao import group_dao, item_dao, raw_message_dao
+from note_cue.consts.time_consts import MILLIS_PER_SECOND
+from note_cue.dao import group_dao, raw_message_dao
 from note_cue.dao.database import SessionFactory
-from note_cue.model.orm import RawMessage
+from note_cue.dao.errors import DAOError
+from note_cue.model.orm import NoticeItem, RawMessage
 from note_cue.model.schemas import Candidate, RelatedItem
 from note_cue.service.aggregate_service import aggregate, collect_conversation
 from note_cue.service.classify_service import ClassifyService
 from note_cue.service.correction_service import find_correction_target
-from note_cue.service.item_service import ItemService
+from note_cue.service.item_service import ItemChangeHook, ItemService
 from note_cue.service.notify_service import NotifyService
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,8 @@ class PipelineStats:
     merged: int = 0
     rescheduled: int = 0
     skipped: int = 0
+    deferred: int = 0
+    """模型请求失败、留到后面几轮重试的候选数。"""
     notified: int = 0
 
 
@@ -87,17 +91,48 @@ class Pipeline:
             return stats
         stats.messages = sum(len(candidate.raw_message_ids) for candidate in candidates)
         stats.candidates = len(candidates)
+        failures = {message.id: message.llm_request_failures for message in messages}
         for candidate in candidates:
             outcome = await self._classify.classify(candidate)
-            result = await self._items.upsert(candidate, outcome)
-            async with self._session_factory() as session:
-                await raw_message_dao.mark_processed(session, candidate.raw_message_ids, now_millis())
-                await session.commit()
+            failed_rounds = max(failures.get(raw_id, 0) for raw_id in candidate.raw_message_ids) + 1
+            if outcome.is_transient and failed_rounds < MAX_LLM_REQUEST_ROUNDS:
+                await self._defer(candidate, failed_rounds)
+                stats.deferred += 1
+                continue
+            result = await self._items.upsert(candidate, outcome, self._before_commit(candidate))
             self._count(stats, result.change)
             if result.item_id is not None:
-                stats.notified += await self._notify_change(result.item_id, result.change)
+                stats.notified += await self._deliver(result.item_id)
         logger.info("pipeline round, %s", asdict(stats))
         return stats
+
+    def _before_commit(self, candidate: Candidate) -> ItemChangeHook:
+        """与事务写入同时提交：标记消息已处理、排队要发的推送（outbox），三者要么都成功要么都不成功。"""
+
+        async def hook(session: AsyncSession, item: NoticeItem | None, change: UpsertChange) -> None:
+            await raw_message_dao.mark_processed(session, candidate.raw_message_ids, now_millis())
+            await self._notify.enqueue_item_change(session, item, change)
+
+        return hook
+
+    async def _defer(self, candidate: Candidate, failed_rounds: int) -> None:
+        """模型请求失败：先不降级，记下失败轮数，退避一段时间后再判断，期间不占流水线。"""
+        now = now_millis()
+        retry_after = now + LLM_REQUEST_RETRY_DELAYS_SECONDS[failed_rounds - 1] * MILLIS_PER_SECOND
+        async with self._session_factory() as session:
+            await raw_message_dao.defer_after_llm_failure(
+                session, candidate.raw_message_ids, failed_rounds, retry_after, now
+            )
+            await session.commit()
+        logger.warning("llm request failed, candidate deferred, round=%d/%d", failed_rounds, MAX_LLM_REQUEST_ROUNDS)
+
+    async def _deliver(self, item_id: int) -> int:
+        """发送随事务排队的推送；数据库出错时留在队列里由补发任务处理，不影响同一轮后面的候选。"""
+        try:
+            return await self._notify.deliver_queued(item_id)
+        except DAOError as e:
+            logger.error("queued notify delivery failed, item_id=%s, error_type=%s", item_id, type(e).__name__)
+            return 0
 
     async def _ready_candidates(self, candidates: list[Candidate], now: int) -> list[Candidate]:
         """筛出讨论已结束的候选并附上群内讨论。
@@ -145,23 +180,6 @@ class Pipeline:
         if item is None:
             return None
         return RelatedItem(item.id, item.title, item.summary or "", item.start_at, item.deadline_at, item.location)
-
-    async def _notify_change(self, item_id: int, change: UpsertChange) -> int:
-        if change == UpsertChange.RESCHEDULED:
-            return await self._notify.notify_item(item_id, NotifyKind.RESCHEDULED)
-        if change != UpsertChange.CREATED:
-            return 0
-        async with self._session_factory() as session:
-            item = await item_dao.get_item(session, item_id)
-        if item is None:
-            return 0
-        if item.urgency == Urgency.IMMEDIATE:
-            return await self._notify.notify_item(item_id, NotifyKind.IMMEDIATE)
-        # 非紧急事务只发给邮件这类「全量」渠道；模型没判出来的降级事务留给每日摘要，不即时打扰
-        is_trusted = item.urgency == Urgency.DIGEST and item.confidence >= LOW_CONFIDENCE_THRESHOLD
-        if not is_trusted:
-            return 0
-        return await self._notify.notify_item(item_id, NotifyKind.IMMEDIATE, EVERY_ITEM_CHANNELS)
 
     @staticmethod
     async def _load_reply_texts(session: AsyncSession, messages: list[RawMessage]) -> dict[str, str]:

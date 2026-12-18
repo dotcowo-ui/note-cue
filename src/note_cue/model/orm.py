@@ -3,6 +3,7 @@
 from typing import Any
 
 from sqlalchemy import JSON, BigInteger, Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.engine.default import DefaultExecutionContext
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from note_cue.consts.group_consts import DEFAULT_GROUP_TIER
@@ -13,6 +14,11 @@ SHORT_STRING_LENGTH = 32
 NAME_LENGTH = 128
 MESSAGE_ID_LENGTH = 64
 DEDUP_KEY_LENGTH = 160
+
+
+def _same_as_create(context: DefaultExecutionContext) -> int:
+    """插入默认值：与同一行的 ``gmt_create`` 相同。"""
+    return context.get_current_parameters()["gmt_create"]
 
 
 class Base(DeclarativeBase):
@@ -60,6 +66,10 @@ class RawMessage(Base):
     is_announcement: Mapped[bool] = mapped_column(Boolean, default=False)
     prefilter_result: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH))
     is_processed: Mapped[bool] = mapped_column(Boolean, default=False)
+    llm_request_failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    """判断这条消息时模型请求失败的轮数；达到上限后降级处理。"""
+    retry_after: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    """模型请求失败后，不早于这个时刻再判断；None 表示随时可以处理。"""
     gmt_create: Mapped[int] = mapped_column(BigInteger)
     gmt_modified: Mapped[int] = mapped_column(BigInteger)
 
@@ -155,7 +165,11 @@ class LlmUsage(Base):
 
 
 class NotificationLog(Base):
-    """推送记录；``dedup_key`` 唯一，保证同一提醒不会重复发送。"""
+    """推送记录；``dedup_key`` 唯一，保证同一提醒不会重复发送。
+
+    发送前先插入（或改回）``pending`` 记录占住去重键，占到才发，发完改成 ``sent`` / ``failed``；
+    同一个键只有一行，失败重试在原行上累加 ``attempts``。
+    """
 
     __tablename__ = "notification_log"
     __table_args__ = (Index("idx_notification_log_item", "item_id"),)
@@ -167,7 +181,13 @@ class NotificationLog(Base):
     kind: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH))
     result: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH))
     error: Mapped[str] = mapped_column(Text, default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="1")
+    """已经尝试发送的次数；排队待发的记录为 0。"""
+    claimed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    """开始发送（占用）的时刻；排队待发、或已有结果时为 None。"""
     gmt_create: Mapped[int] = mapped_column(BigInteger)
+    gmt_modified: Mapped[int] = mapped_column(BigInteger, default=_same_as_create)
+    """最近一次状态变化的时刻；插入时不给就与 ``gmt_create`` 相同。"""
 
 
 class AppSetting(Base):

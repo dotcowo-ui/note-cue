@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select, update
+from sqlalchemy import Integer, cast, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,10 +96,10 @@ async def list_group_messages_between(
 
 @wrap_dao_errors
 async def list_pending(session: AsyncSession, sent_before: int, limit: int) -> list[RawMessage]:
-    """列出未处理且需要判断的消息，按发送时间升序。
+    """列出未处理且需要判断的消息，按发送时间升序；模型请求失败后还在退避期的消息不列出。
 
     Args:
-        sent_before: 只取不晚于该时间的消息。
+        sent_before: 只取不晚于该时间的消息；同时作为「现在」判断退避期是否已过。
         limit: 最多返回条数。
     """
     statement = (
@@ -108,6 +108,7 @@ async def list_pending(session: AsyncSession, sent_before: int, limit: int) -> l
             RawMessage.is_processed.is_(False),
             RawMessage.prefilter_result.in_(PENDING_RESULTS),
             RawMessage.sent_at <= sent_before,
+            or_(RawMessage.retry_after.is_(None), RawMessage.retry_after <= sent_before),
         )
         .order_by(RawMessage.sent_at, RawMessage.id)
         .limit(limit)
@@ -121,6 +122,21 @@ async def mark_processed(session: AsyncSession, ids: Sequence[int], now: int) ->
     if not ids:
         return
     statement = update(RawMessage).where(RawMessage.id.in_(ids)).values(is_processed=True, gmt_modified=now)
+    await session.execute(statement)
+
+
+@wrap_dao_errors
+async def defer_after_llm_failure(
+    session: AsyncSession, ids: Sequence[int], failures: int, retry_after: int, now: int
+) -> None:
+    """模型请求失败：记下失败轮数，到 ``retry_after`` 之前不再处理这些消息（调用方负责提交）。"""
+    if not ids:
+        return
+    statement = (
+        update(RawMessage)
+        .where(RawMessage.id.in_(ids))
+        .values(llm_request_failures=failures, retry_after=retry_after, gmt_modified=now)
+    )
     await session.execute(statement)
 
 
