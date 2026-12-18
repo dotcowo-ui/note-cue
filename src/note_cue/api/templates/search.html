@@ -17,7 +17,7 @@
       <section class="agenda-section">
         {% if listing.views %}
         <ul class="agenda-list">
-          {% for view in listing.views %}{{ focus_row(view, 'items', show_check=true, show_status=true) }}{% endfor %}
+          {% for view in listing.views %}{{ focus_row(view, 'items', show_check=true, show_status=true, origin='search') }}{% endfor %}
         </ul>
         {% elif keyword %}
         {{ empty_state('没有找到与「' ~ keyword ~ '」相关的事务，换个关键词试试。') }}

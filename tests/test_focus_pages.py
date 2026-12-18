@@ -112,7 +112,7 @@ def _rows(page: str) -> list[str]:
 
 
 def _row_of(page: str, item_id: int) -> str:
-    return next(row for row in _rows(page) if f'href="/items/{item_id}"' in row)
+    return next(row for row in _rows(page) if f'href="/items/{item_id}?' in row)
 
 
 async def test_today_groups_subtitle_and_rows(focus_web) -> None:
@@ -134,7 +134,7 @@ async def test_today_groups_subtitle_and_rows(focus_web) -> None:
     pending = _row_of(page, ids["undated"])
     assert pending.count('value="relevant"') == 2 and 'value="irrelevant"' in pending
     assert "班级通知群" in pending and "无明确时间" in pending
-    assert f'href="/items/{ids["ignored"]}"' not in page
+    assert f'href="/items/{ids["ignored"]}?' not in page
 
 
 async def test_week_strip_and_rail(focus_web) -> None:
@@ -143,7 +143,7 @@ async def test_week_strip_and_rail(focus_web) -> None:
     local = to_local(now_millis(), settings.tz)
     assert page.count('class="week-day"') == len(WEEKDAY_TEXTS)
     assert f'href="/calendar?date={local.date().isoformat()}" aria-current="date"' in page
-    assert "下一件事" in page and f'class="rail-next-name" href="/items/{ids["today"]}"' in page
+    assert "下一件事" in page and f'class="rail-next-name" href="/items/{ids["today"]}?from=today"' in page
     assert 'class="countdown-value"' in page
     assert f"未来 {TIMELINE_DAYS} 天" in page and page.count('class="timeline-day"') == TIMELINE_DAYS
     assert f"{local.year}年{local.month}月" in page
@@ -154,7 +154,7 @@ async def test_week_strip_and_rail(focus_web) -> None:
 async def test_inbox_only_pending_and_urgency_filter(focus_web) -> None:
     client, ids, _ = focus_web
     page = (await client.get("/inbox")).text
-    assert f'href="/items/{ids["confirmed"]}"' not in page
+    assert f'href="/items/{ids["confirmed"]}?' not in page
     assert "4 件待确认" in page and set(RETURN_TO_PATTERN.findall(page)) == {"inbox"}
     assert 'href="/inbox?urgency=immediate"' in page and 'class="week-strip"' in page
     filtered = (await client.get("/inbox?urgency=immediate")).text

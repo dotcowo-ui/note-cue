@@ -110,8 +110,8 @@
 .detail-log-body { display: grid; gap: var(--space-1); min-width: 0; }
 .detail-log-error { color: var(--muted-foreground); font-size: var(--text-xs); overflow-wrap: anywhere; }
 
-/* 宽版右栏：反馈与记录各成一张轻卡片 */
-.detail-side > .detail-feedback, .detail-side > .detail-log {
+/* 宽版右栏：反馈、本周、记录、日历各成一张轻卡片 */
+.detail-side > .detail-feedback, .detail-side > .detail-log, .detail-side > .detail-card {
   padding: var(--space-card); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card);
 }
 .detail-side { position: sticky; top: var(--content-padding); }
@@ -120,9 +120,22 @@
 .detail[data-width="narrow"] > .detail-feedback,
 .detail[data-width="narrow"] > .detail-log { padding-top: var(--space-section); border-top: 1px solid var(--border); }
 
+.detail-card { display: grid; gap: var(--space-gap); align-content: start; }
+
+/* 宽版：周条在右栏「本周」卡片里，时间块里那份藏起来；收成一列时反过来，周条回到时间块下面 */
+.detail-week[data-placement="inline"] { display: none; }
+.detail-week[data-placement="card"] { max-width: none; }
+
+/* 「日历」卡片：ICS 同步情况 */
+.detail-calendar-state { display: flex; align-items: center; gap: var(--space-2); color: var(--muted-foreground); font-size: var(--text-sm); }
+.detail-calendar-state .icon { flex-shrink: 0; width: 1.125rem; height: 1.125rem; }
+.detail-calendar-state[data-state="synced"] { color: var(--primary); font-weight: var(--font-weight-medium); }
+
 @media (max-width: 1100px) {
   .detail[data-width="wide"] { grid-template-columns: minmax(0, 1fr); }
   .detail-side { position: static; }
+  .detail-week[data-placement="inline"] { display: grid; }
+  .detail-side > .detail-week-card { display: none; }
 }
 /* 按片段自身宽度收紧（分诊右栏约 560px 时） */
 @container detail (max-width: 600px) {

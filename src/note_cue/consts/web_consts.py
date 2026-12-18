@@ -1,5 +1,6 @@
 """Web 看板相关常量。"""
 
+import re
 from enum import StrEnum
 
 
@@ -9,6 +10,17 @@ class ItemSortField(StrEnum):
     CREATED = "created"
     START = "start"
     DEADLINE = "deadline"
+
+
+class InboxSortField(StrEnum):
+    """收件箱允许的排序方式（白名单）。默认按时间紧迫度分组；其余两种不再分组，平铺排序（与 ``/items`` 一致）。"""
+
+    URGENCY = "urgency"
+    """时间紧迫度：按 已逾期 / 今天 / 明天 / 本周 / 之后 / 无日期 分组，组内按时间先后。"""
+    DEADLINE = "deadline"
+    """截止时间早的在前，没有截止时间的最后。"""
+    CREATED = "created"
+    """新建的在前。"""
 
 
 class NavKey(StrEnum):
@@ -94,6 +106,8 @@ class ReturnTo(StrEnum):
     ITEMS = "items"
     ARCHIVE = "archive"
     CALENDAR = "calendar"
+    SEARCH = "search"
+    """只用作详情页的来源（返回链接回到搜索页）；列表行的反馈仍回到全部事务。"""
 
 
 class SettingsTab(StrEnum):
@@ -164,17 +178,34 @@ RETURN_PATHS: dict[ReturnTo, str] = {
     ReturnTo.ITEMS: "/items",
     ReturnTo.ARCHIVE: "/archive",
     ReturnTo.CALENDAR: "/calendar",
+    ReturnTo.SEARCH: "/search",
 }
 """``ReturnTo.DETAIL`` 不在表里：它回到该事务自己的详情页。"""
 RETURN_QUERY_KEYS: dict[ReturnTo, tuple[str, ...]] = {
     ReturnTo.ITEMS: ("status", "sort", "page"),
     ReturnTo.ARCHIVE: ("page",),
-    ReturnTo.INBOX: ("urgency",),
+    ReturnTo.INBOX: ("urgency", "sort"),
 }
 """反馈后回到列表页时可以带回去的查询参数（白名单）。表单字段名为 ``return_`` 加参数名，服务端校验后重新拼接。"""
 RETURN_ITEM_TARGETS: frozenset[ReturnTo] = frozenset({ReturnTo.TODAY, ReturnTo.INBOX, ReturnTo.ITEMS, ReturnTo.ARCHIVE})
 """可以带回分诊板式选中项（``item`` 参数）的去向。"""
 RETURN_ITEM_KEY = "item"
+RETURN_SORT_FIELDS: dict[ReturnTo, type[StrEnum]] = {
+    ReturnTo.ITEMS: ItemSortField,
+    ReturnTo.INBOX: InboxSortField,
+}
+"""回到列表页时 ``return_sort`` 按去向各自的排序白名单校验：两页的排序取值不通用。"""
+MAX_SORT_FIELD_LENGTH = 16
+"""``return_sort`` 表单字段进入白名单校验前的粗上限。"""
+DETAIL_ORIGIN_PARAM = "from"
+"""详情页地址里标明来源列表的查询参数，取值为 ``ReturnTo``（``DETAIL`` 除外），决定返回链接去哪。"""
+MAX_DETAIL_ORIGIN_LENGTH = 16
+"""``from`` 参数的粗上限，超长按没有来源处理。"""
+RAIL_MONTH_PARAM = "month"
+"""聚焦板式右栏月历显示哪个月的查询参数，写法 ``YYYY-MM``。"""
+RAIL_MONTH_PATTERN = re.compile(r"([0-9]{4})-([0-9]{2})")
+"""``month`` 参数的写法；年份范围与日历页一致（``MIN_CALENDAR_YEAR``–``MAX_CALENDAR_YEAR``），月份 1–12。"""
+RAIL_MONTH_LENGTH = len("2026-12")
 
 MAX_AGENDA_ITEMS = 500
 """「今天」「收件箱」一次最多载入的活跃事务数；个人使用远到不了这个量，只是防止无界查询。"""

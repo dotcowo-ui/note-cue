@@ -1,6 +1,8 @@
 {# 事务详情的内容片段：详情页与分诊板式右栏共用。
    变量：detail (ItemDetail)、return_to（ReturnTo 的值，决定反馈后回到哪里；详情页传 'detail'）、
-   detail_wide（可选，真值时排成「主列 + 右栏」两列，详情页用；缺省单列，分诊右栏用）。
+   detail_wide（可选，真值时排成「主列 + 右栏」两列，详情页用；缺省单列，分诊右栏用）、
+   calendar_sync（可选，CalendarSyncState；只在宽版右栏显示「日历」卡片）。
+   宽版时所在周的周条在右栏成「本周」卡片，时间块里那份只在窄屏（两列收成一列）时显示，由 detail.css 二选一。
    单列时 .detail-feedback 是 <article> 的直接子元素，分诊板式把它做成贴底操作条；
    里面带 data-hotkey 的三个元素（确认 ⏎、忽略 E、纠正字段 C）供键盘脚本使用；
    已确认的事务没有「确认」按钮、已忽略的没有「忽略」按钮，对应热键随之不存在。 #}
@@ -28,6 +30,18 @@
 </header>
 {% endset %}
 
+{# 所在周的周条；placement：inline（宽版时间块里，只在窄屏显示）、card（宽版右栏卡片）、pane（单列） #}
+{% macro week_strip(placement) -%}
+<ol class="detail-week" data-placement="{{ placement }}" aria-label="所在周">
+  {% for day in detail.week %}
+  <li class="detail-week-day"{% if day.is_anchor %} data-state="anchor"{% elif day.is_previous %} data-state="previous"{% endif %}{% if day.is_today %} data-today{% endif %}>
+    <span class="detail-week-name">{{ day.weekday_text }}</span>
+    <span class="detail-week-date numeric">{{ day.day.day }}</span>
+  </li>
+  {% endfor %}
+</ol>
+{%- endmacro %}
+
 {% set when_html %}
 <section class="detail-when" aria-label="时间">
   <div class="detail-when-main">
@@ -45,17 +59,27 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if detail.week %}
-  <ol class="detail-week" aria-label="所在周">
-    {% for day in detail.week %}
-    <li class="detail-week-day"{% if day.is_anchor %} data-state="anchor"{% elif day.is_previous %} data-state="previous"{% endif %}{% if day.is_today %} data-today{% endif %}>
-      <span class="detail-week-name">{{ day.weekday_text }}</span>
-      <span class="detail-week-date numeric">{{ day.day.day }}</span>
-    </li>
-    {% endfor %}
-  </ol>
-  {% endif %}
+  {% if detail.week %}{{ week_strip('inline' if is_wide else 'pane') }}{% endif %}
 </section>
+{% endset %}
+
+{% set week_card_html %}
+{% if is_wide and detail.week %}
+<section class="detail-card detail-week-card" aria-labelledby="detail-week-title">
+  {# 锚点不在本周时周条显示的是它所在的那一周 #}
+  <h2 class="detail-section-title" id="detail-week-title">{{ '本周' if detail.week | selectattr('is_today') | first else '所在周' }}</h2>
+  {{ week_strip('card') }}
+</section>
+{% endif %}
+{% endset %}
+
+{% set calendar_card_html %}
+{% if is_wide and calendar_sync is defined and calendar_sync %}
+<section class="detail-card detail-calendar" aria-labelledby="detail-calendar-title">
+  <h2 class="detail-section-title" id="detail-calendar-title">日历</h2>
+  <p class="detail-calendar-state" data-state="{{ calendar_sync }}">{{ icon('calendar') }}<span>{{ calendar_sync | sync_label }}</span></p>
+</section>
+{% endif %}
 {% endset %}
 
 {% set fields_html %}
@@ -154,7 +178,7 @@
 {% if is_wide %}
 <article class="detail" data-width="wide">
   <div class="detail-main">{{ header_html }}{{ when_html }}{{ fields_html }}{{ sources_html }}</div>
-  <aside class="detail-side">{{ feedback_html }}{{ log_html }}</aside>
+  <aside class="detail-side">{{ feedback_html }}{{ week_card_html }}{{ log_html }}{{ calendar_card_html }}</aside>
 </article>
 {% else %}
 <article class="detail" data-width="narrow">

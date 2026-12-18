@@ -25,7 +25,9 @@ from note_cue.consts.agenda_consts import (
     GROUP_LABEL_FALLBACK,
     HOURS_PER_DAY,
     MINUTES_PER_HOUR,
+    MONTH_PARAM_FORMAT,
     MONTH_TITLE_FORMAT,
+    MONTHS_PER_YEAR,
     OVERDUE_DAYS_TEXT,
     OVERDUE_HOURS_TEXT,
     OVERDUE_JUST_NOW_TEXT,
@@ -42,6 +44,7 @@ from note_cue.consts.agenda_consts import (
     WEEKDAY_TEXTS,
     YEAR_OMIT_DAYS,
 )
+from note_cue.consts.calendar_view_consts import MAX_CALENDAR_YEAR, MIN_CALENDAR_YEAR
 from note_cue.consts.item_consts import ItemStatus
 from note_cue.consts.time_consts import MILLIS_PER_MINUTE
 from note_cue.consts.web_consts import DAYS_PER_WEEK, AgendaBucket, TimeTone
@@ -113,6 +116,12 @@ class MonthView:
 
     title: str
     weeks: list[list[DayCell]]
+    is_current: bool = True
+    """显示的就是本月（不给「回到本月」）。"""
+    previous_key: str | None = None
+    """上一月的 ``month`` 参数值（``YYYY-MM``）；超出日历允许的年份范围时为 None。"""
+    next_key: str | None = None
+    """下一月的 ``month`` 参数值；超出范围时为 None。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,15 +363,39 @@ def timeline(views: Sequence[ItemView], now: int, tz: ZoneInfo, days: int) -> li
     return [_day_cell(today + timedelta(days=offset), today, by_day) for offset in range(days)]
 
 
-def month_grid(views: Sequence[ItemView], now: int, tz: ZoneInfo) -> MonthView:
-    """本月月历，首尾用相邻月份的日子补齐整周。"""
+def shift_month(first_day: date, months: int) -> date:
+    """某月一号往前或往后挪若干个月，得到那个月的一号。"""
+    index = first_day.year * MONTHS_PER_YEAR + first_day.month - 1 + months
+    return date(index // MONTHS_PER_YEAR, index % MONTHS_PER_YEAR + 1, 1)
+
+
+def _month_key(first_day: date) -> str | None:
+    """``month`` 参数值；年份超出日历页允许的范围时为 None（不再给翻页链接）。"""
+    if not MIN_CALENDAR_YEAR <= first_day.year <= MAX_CALENDAR_YEAR:
+        return None
+    return MONTH_PARAM_FORMAT.format(year=first_day.year, month=first_day.month)
+
+
+def month_grid(views: Sequence[ItemView], now: int, tz: ZoneInfo, month: date | None = None) -> MonthView:
+    """某月月历（缺省本月），首尾用相邻月份的日子补齐整周；带上一月、下一月的参数值。
+
+    Args:
+        month: 要显示的月份（取其年、月，日忽略）；None 表示本月。
+    """
     today = to_local(now, tz).date()
+    first_day = (month or today).replace(day=1)
     by_day = _categories_by_day(views, tz)
     weeks = [
-        [_day_cell(day, today, by_day, month=today.month) for day in week]
-        for week in Calendar().monthdatescalendar(today.year, today.month)
+        [_day_cell(day, today, by_day, month=first_day.month) for day in week]
+        for week in Calendar().monthdatescalendar(first_day.year, first_day.month)
     ]
-    return MonthView(MONTH_TITLE_FORMAT.format(year=today.year, month=today.month), weeks)
+    return MonthView(
+        MONTH_TITLE_FORMAT.format(year=first_day.year, month=first_day.month),
+        weeks,
+        is_current=first_day == today.replace(day=1),
+        previous_key=_month_key(shift_month(first_day, -1)),
+        next_key=_month_key(shift_month(first_day, 1)),
+    )
 
 
 def next_upcoming(views: Sequence[ItemView], now: int) -> ItemView | None:
@@ -371,8 +404,10 @@ def next_upcoming(views: Sequence[ItemView], now: int) -> ItemView | None:
     return min(upcoming, key=_sort_key) if upcoming else None
 
 
-def build_rail(views: Sequence[ItemView], now: int, tz: ZoneInfo, timeline_days: int) -> RailView:
-    """聚焦板式右栏：下一件事倒计时、本周周条、未来若干天时间轴、本月月历。"""
+def build_rail(
+    views: Sequence[ItemView], now: int, tz: ZoneInfo, timeline_days: int, month: date | None = None
+) -> RailView:
+    """聚焦板式右栏：下一件事倒计时、本周周条、未来若干天时间轴、月历（缺省本月，``month`` 指定别的月）。"""
     next_view = next_upcoming(views, now)
     has_next = next_view is not None and next_view.anchor_at is not None
     return RailView(
@@ -380,7 +415,7 @@ def build_rail(views: Sequence[ItemView], now: int, tz: ZoneInfo, timeline_days:
         next_countdown=countdown_text(next_view.anchor_at, now) if has_next else "",
         week=week_strip(views, now, tz),
         timeline=timeline(views, now, tz, timeline_days),
-        month=month_grid(views, now, tz),
+        month=month_grid(views, now, tz, month),
     )
 
 
