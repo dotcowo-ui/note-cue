@@ -1,85 +1,148 @@
 {# 事务详情的内容片段：详情页与分诊板式右栏共用。
-   变量：detail (ItemDetail)、return_to（ReturnTo 的值，决定反馈后回到哪里；详情页传 'detail'）。 #}
+   变量：detail (ItemDetail)、return_to（ReturnTo 的值，决定反馈后回到哪里；详情页传 'detail'）、
+   detail_wide（可选，真值时排成「主列 + 右栏」两列，详情页用；缺省单列，分诊右栏用）。
+   单列时 .detail-feedback 是 <article> 的直接子元素，分诊板式把它做成贴底操作条；
+   里面带 data-hotkey 的三个元素（确认 ⏎、忽略 E、纠正字段 C）供键盘脚本使用。 #}
 {% from "_icons.html" import icon, badge %}
-{% from "_macros.html" import csrf_field, category_pill, reschedule_pill, reschedule_compare, feedback_button with context %}
+{% from "_macros.html" import csrf_field, category_pill, time_chip, reschedule_pill, reschedule_compare, feedback_button with context %}
 {% set item = detail.item %}
-<article class="stack">
-  <header class="stack">
-    <h1 class="page-title">{{ item.title }}</h1>
-    <div class="badge-row">
-      {{ category_pill(item.category) }}
-      {{ badge(item.urgency) }}
-      {{ badge(item.status) }}
-      {% if item.is_direct %}<span class="pk-badge" data-variant="outline">直通</span>{% endif %}
-      {{ reschedule_pill(item) }}
-      <span class="muted numeric">置信度 {{ '%.2f' % item.confidence }}</span>
-    </div>
-    {{ reschedule_compare(item) }}
-  </header>
+{% set is_wide = detail_wide is defined and detail_wide %}
+{% set anchor_at = detail.view.anchor_at %}
+{% set is_deadline_anchor = detail.view.is_deadline_anchor %}
+{% set group_text = detail.group_names.get(item.group_id) or ('群 ' ~ (item.group_id | mask_id)) %}
 
-  <dl class="field-list">
-    <dt>开始</dt><dd class="numeric">{{ item.start_at | moment }}</dd>
-    <dt>截止</dt><dd class="numeric">{{ item.deadline_at | moment }}</dd>
-    <dt>地点</dt><dd>{{ item.location or '—' }}</dd>
-    <dt>需要做</dt><dd>{{ item.action_required or '—' }}</dd>
-    <dt>摘要</dt><dd>{{ item.summary or '—' }}</dd>
-    <dt>判断理由</dt><dd>{{ item.reason or '—' }}</dd>
-  </dl>
+{% set header_html %}
+<header class="detail-header">
+  <h1 class="detail-title">{{ item.title }}</h1>
+  <div class="badge-row">
+    {{ category_pill(item.category) }}
+    {{ badge(item.urgency) }}
+    {{ badge(item.status) }}
+    {% if item.is_direct %}<span class="pk-badge" data-variant="outline">直通</span>{% endif %}
+    <span class="detail-confidence numeric">置信度 {{ '%.2f' % item.confidence }}</span>
+  </div>
+</header>
+{% endset %}
 
-  <section class="stack">
-    <h2 class="section-title">来源消息 · {{ item.sources | length }}</h2>
-    <ul class="source-list">
-    {% for source in item.sources | sort(attribute='raw_message.sent_at') %}
-      <li>
-        <div class="source-meta numeric">{{ source.raw_message.sent_at | short_time }} · {{ detail.group_names.get(source.raw_message.group_id) or ('群 ' ~ (source.raw_message.group_id | mask_id)) }} · {{ source.raw_message.sender_name or (source.raw_message.sender_id | mask_id) }}{% if source.raw_message.is_announcement %} · 群公告{% endif %}</div>
-        <pre class="source-text">{{ source.raw_message.plain_text }}</pre>
-      </li>
-    {% endfor %}
-    </ul>
-  </section>
-
-  <section class="stack">
-    <h2 class="section-title">这条和你相关吗？</h2>
-    <p class="form-hint">你的判断会作为样例，帮助以后更准确地筛选。</p>
-    <div class="form-actions">
-      {{ feedback_button(item.id, 'relevant', return_to, '相关，确认', '', 'default', '⏎') }}
-      {{ feedback_button(item.id, 'irrelevant', return_to, '无关，忽略', 'outline', 'default', 'E') }}
-    </div>
-    <details class="disclosure" data-hotkey="C">
-      <summary>纠正字段</summary>
-      <form method="post" action="/items/{{ item.id }}/feedback" class="form-grid">
-        {{ csrf_field() }}
-        <input type="hidden" name="verdict" value="corrected">
-        <input type="hidden" name="return_to" value="{{ return_to }}">
-        <div class="form-field"><label class="pk-label" for="title">标题</label><input class="pk-input" id="title" name="title" value="{{ item.title }}" required maxlength="60"></div>
-        <div class="form-field"><label class="pk-label" for="start_time">开始</label><input class="pk-input" id="start_time" type="datetime-local" name="start_time" value="{{ item.start_at | input_time }}"></div>
-        <div class="form-field"><label class="pk-label" for="deadline">截止</label><input class="pk-input" id="deadline" type="datetime-local" name="deadline" value="{{ item.deadline_at | input_time }}"></div>
-        <div class="form-field"><label class="pk-label" for="location">地点</label><input class="pk-input" id="location" name="location" value="{{ item.location or '' }}" maxlength="100"></div>
-        <div class="form-field"><label class="pk-label" for="action_required">需要做</label><input class="pk-input" id="action_required" name="action_required" value="{{ item.action_required or '' }}" maxlength="200"></div>
-        <button type="submit" class="pk-btn" data-variant="secondary">保存纠正</button>
-      </form>
-    </details>
-    {% if detail.feedbacks %}
-    <ul class="log-list">
-      {% for feedback in detail.feedbacks %}<li><span class="muted numeric">{{ feedback.gmt_create | short_time }}</span> {{ feedback.verdict | label }}</li>{% endfor %}
-    </ul>
+{% set when_html %}
+<section class="detail-when" aria-label="时间">
+  <div class="detail-when-main">
+    <span class="detail-when-label">{{ '截止' if is_deadline_anchor else '时间' }}</span>
+    <strong class="detail-when-time numeric">{{ anchor_at | moment if anchor_at else '待定' }}</strong>
+    {% if item.location %}<span class="detail-when-place">{{ icon('map-pin') }}<span>{{ item.location }}</span></span>{% endif %}
+    {{ time_chip(detail.view) }}
+  </div>
+  {% if item.reschedule_count %}
+  <div class="detail-reschedule">
+    {% if item.previous_start_at or item.previous_deadline_at %}
+    <span class="muted">改期 {{ item.reschedule_count }}</span>{{ reschedule_compare(item) }}
+    {% else %}
+    {{ reschedule_pill(item) }}
     {% endif %}
-  </section>
+  </div>
+  {% endif %}
+</section>
+{% endset %}
 
-  <section class="stack">
-    <h2 class="section-title">推送记录</h2>
-    {% if detail.notifications %}
-    <ul class="log-list">
-      {% for log in detail.notifications %}
-      <li>
-        <span class="muted numeric">{{ log.gmt_create | short_time }}</span>
-        <span class="pk-badge" data-variant="outline">{{ log.channel }}</span>
-        {{ log.kind | kind_label }}
-        {{ badge(log.result) }}
-        {% if log.error %}<span class="muted">{{ log.error }}</span>{% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% else %}<p class="muted">还没有推送过。</p>{% endif %}
-  </section>
+{% set fields_html %}
+<dl class="detail-fields">
+  {% if item.start_at and item.deadline_at %}
+  {% if is_deadline_anchor %}<div><dt>开始</dt><dd class="numeric">{{ item.start_at | moment }}</dd></div>
+  {% else %}<div><dt>截止</dt><dd class="numeric">{{ item.deadline_at | moment }}</dd></div>{% endif %}
+  {% endif %}
+  <div><dt>需要做</dt><dd>{{ item.action_required or '—' }}</dd></div>
+  <div><dt>摘要</dt><dd>{{ item.summary or '—' }}</dd></div>
+  <div><dt>判断理由</dt><dd>{{ item.reason or '—' }}</dd></div>
+  <div><dt>来源群</dt><dd>{{ group_text }}</dd></div>
+</dl>
+{% endset %}
+
+{% set sources_html %}
+<section class="detail-section">
+  <h2 class="detail-section-title">来源消息 <span class="muted numeric">· {{ item.sources | length }}</span></h2>
+  {% if item.sources %}
+  <ol class="detail-timeline">
+  {% for source in item.sources | sort(attribute='raw_message.sent_at') %}
+    {% set message = source.raw_message %}
+    <li class="detail-timeline-item">
+      <div class="detail-timeline-meta numeric">
+        <span>{{ message.sent_at | short_time }}</span>
+        <span>{{ detail.group_names.get(message.group_id) or ('群 ' ~ (message.group_id | mask_id)) }}</span>
+        <span>{{ message.sender_name or ('发送者 ' ~ (message.sender_id | mask_id)) }}</span>
+        {% if message.is_announcement %}<span class="pill" data-kind="announcement">群公告</span>{% endif %}
+      </div>
+      <p class="detail-quote">{{ message.plain_text }}</p>
+    </li>
+  {% endfor %}
+  </ol>
+  {% else %}
+  <p class="muted">没有关联的来源消息。</p>
+  {% endif %}
+</section>
+{% endset %}
+
+{% set feedback_html %}
+<section class="detail-feedback">
+  <div class="detail-feedback-head">
+    <h2 class="detail-section-title">这条和你相关吗？</h2>
+    <p class="form-hint">你的判断会作为样例，帮助以后更准确地筛选。</p>
+  </div>
+  <div class="form-actions detail-actions">
+    {{ feedback_button(item.id, 'relevant', return_to, '相关，确认', '', 'default', '⏎') }}
+    {{ feedback_button(item.id, 'irrelevant', return_to, '无关，忽略', 'outline', 'default', 'E') }}
+  </div>
+  <details class="detail-correct" data-hotkey="C">
+    <summary><span>纠正字段</span>{{ icon('chevron-right', 'detail-correct-chevron') }}</summary>
+    <form method="post" action="/items/{{ item.id }}/feedback" class="form-grid">
+      {{ csrf_field() }}
+      <input type="hidden" name="verdict" value="corrected">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
+      <div class="form-field"><label class="pk-label" for="title">标题</label><input class="pk-input" id="title" name="title" value="{{ item.title }}" required maxlength="60"></div>
+      <div class="form-field"><label class="pk-label" for="start_time">开始</label><input class="pk-input" id="start_time" type="datetime-local" name="start_time" value="{{ item.start_at | input_time }}"></div>
+      <div class="form-field"><label class="pk-label" for="deadline">截止</label><input class="pk-input" id="deadline" type="datetime-local" name="deadline" value="{{ item.deadline_at | input_time }}"></div>
+      <div class="form-field"><label class="pk-label" for="location">地点</label><input class="pk-input" id="location" name="location" value="{{ item.location or '' }}" maxlength="100"></div>
+      <div class="form-field"><label class="pk-label" for="action_required">需要做</label><input class="pk-input" id="action_required" name="action_required" value="{{ item.action_required or '' }}" maxlength="200"></div>
+      <div><button type="submit" class="pk-btn" data-variant="secondary">保存纠正</button></div>
+    </form>
+  </details>
+</section>
+{% endset %}
+
+{% set log_html %}
+<section class="detail-log">
+  <h2 class="detail-section-title">推送记录</h2>
+  {% if detail.notifications %}
+  <ul class="detail-log-list">
+    {% for log in detail.notifications %}
+    {% set is_sent = log.result == 'sent' %}
+    <li data-result="{{ log.result }}">
+      {{ icon('check' if is_sent else 'x', 'detail-log-icon') }}
+      <div class="detail-log-body">
+        <span class="numeric">{{ log.channel }} · {{ log.kind | kind_label }} · {{ log.gmt_create | short_time }}</span>
+        {% if not is_sent %}<span class="detail-log-error">{{ badge(log.result) }} {{ log.error or '' }}</span>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted">还没有推送过。</p>{% endif %}
+  {% if detail.feedbacks %}
+  <h2 class="detail-section-title">反馈记录</h2>
+  <ul class="detail-log-list">
+    {% for feedback in detail.feedbacks %}
+    <li data-result="feedback">{{ icon('message', 'detail-log-icon') }}<div class="detail-log-body"><span>{{ feedback.verdict | label }} · <span class="numeric">{{ feedback.gmt_create | short_time }}</span></span></div></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endset %}
+
+{% if is_wide %}
+<article class="detail" data-width="wide">
+  <div class="detail-main">{{ header_html }}{{ when_html }}{{ fields_html }}{{ sources_html }}</div>
+  <aside class="detail-side">{{ feedback_html }}{{ log_html }}</aside>
 </article>
+{% else %}
+<article class="detail" data-width="narrow">
+  {{ header_html }}{{ when_html }}{{ fields_html }}{{ sources_html }}{{ feedback_html }}{{ log_html }}
+</article>
+{% endif %}
