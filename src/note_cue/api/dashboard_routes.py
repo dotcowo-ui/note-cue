@@ -120,9 +120,16 @@ async def logout(request: Request, csrf: CsrfField) -> RedirectResponse:
 
 @protected.get("/groups", response_class=HTMLResponse)
 async def group_list(request: Request) -> HTMLResponse:
-    """群分级管理页。"""
-    groups = await get_context(request).dashboard.list_groups()
-    return await render_page(request, "groups.html", {"groups": groups, "tiers": list(GroupTier), "nav": NavKey.GROUPS})
+    """群分级管理页：各群分级与近几天消息量，另带今日模型用量与每日预算。"""
+    context = get_context(request)
+    values = {
+        "groups": await context.dashboard.list_groups(),
+        "tiers": list(GroupTier),
+        "stats": await context.dashboard.stats(),
+        "daily_budget_usd": await context.app_settings.get_daily_budget(),
+        "nav": NavKey.GROUPS,
+    }
+    return await render_page(request, "groups.html", values)
 
 
 @protected.post("/groups/{group_id}/tier")

@@ -1,5 +1,6 @@
 """Web 层公共依赖：应用容器、模板、时间格式化。"""
 
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -9,6 +10,7 @@ from fastapi.templating import Jinja2Templates
 from note_cue.app_context import AppContext
 from note_cue.clock import now_millis, to_local
 from note_cue.consts.item_consts import ItemStatus, Urgency
+from note_cue.consts.llm_consts import MICRO_USD_PER_USD
 from note_cue.consts.notify_consts import NotifyResult
 from note_cue.consts.setting_consts import SecretSource
 from note_cue.consts.web_consts import DATETIME_DISPLAY_FORMAT, DATETIME_INPUT_FORMAT
@@ -25,6 +27,10 @@ DEFAULT_BADGE_VARIANT = "outline"
 CLOCK_FORMAT = "%H:%M"
 SHORT_TIME_FORMAT = "%m-%d %H:%M"
 """来源消息等次要信息用的短时间，不带年份。"""
+USD_DECIMAL_PLACES = 4
+"""美元金额显示的小数位数。模型调用单次费用常在千分之一美元以下，两位小数会全显示成 0。"""
+USD_QUANTUM = Decimal(1).scaleb(-USD_DECIMAL_PLACES)
+USD_PREFIX = "$"
 BADGE_VARIANTS: dict[str, str] = {
     Urgency.IMMEDIATE: "destructive",
     Urgency.DIGEST: "warning",
@@ -46,6 +52,18 @@ def mask_email(value: str) -> str:
     if not separator or not name:
         return EMAIL_MASK
     return f"{name[0]}{EMAIL_MASK}{EMAIL_SEPARATOR}{domain}"
+
+
+def usd(micro_usd: int | None) -> str:
+    """微美元整数换成美元金额文案，保留 4 位小数（四舍五入），如 ``12300`` → ``$0.0123``。
+
+    Args:
+        micro_usd: 金额，单位微美元；None 显示为占位符。
+    """
+    if micro_usd is None:
+        return EMPTY_DISPLAY
+    amount = (Decimal(micro_usd) / MICRO_USD_PER_USD).quantize(USD_QUANTUM, rounding=ROUND_HALF_UP)
+    return f"{USD_PREFIX}{amount}"
 
 
 def badge_variant(value: str | None) -> str:
@@ -109,4 +127,5 @@ def build_templates(context: AppContext) -> Jinja2Templates:
     templates.env.filters["sort_label"] = sort_label
     templates.env.filters["mask_email"] = mask_email
     templates.env.filters["badge_variant"] = badge_variant
+    templates.env.filters["usd"] = usd
     return templates
