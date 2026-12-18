@@ -1,6 +1,7 @@
 """看板运行设置：密钥加密入库、环境变量兜底、即时生效、页面不回显、输入校验。"""
 
 import re
+import secrets
 from decimal import Decimal
 from pathlib import Path
 
@@ -29,13 +30,14 @@ from note_cue.service.settings_service import (
 )
 from tests.fakes import ScriptedCompleter
 from tests.test_notify_service import RecordingNotifier
-from tests.test_web import PASSWORD, _csrf, _login, _settings
+from tests.test_web import PASSWORD, SECRET_BYTES, _csrf, _login, _settings
 
-ENV_KEY = "sk-env-0000000000000000"
-DASHBOARD_KEY = "sk-dashboard-1111111111111111"
-SMTP_PASSWORD = "smtp-auth-code-2222"
-BARK_KEY = "bark-device-3333"
-MASTER_SECRET = "m" * 32
+ENV_KEY = secrets.token_urlsafe(SECRET_BYTES)
+DASHBOARD_KEY = secrets.token_urlsafe(SECRET_BYTES)
+SMTP_PASSWORD = secrets.token_urlsafe(SECRET_BYTES)
+BARK_KEY = secrets.token_urlsafe(SECRET_BYTES)
+MASTER_SECRET = secrets.token_urlsafe(SECRET_BYTES)
+OTHER_MASTER_SECRET = secrets.token_urlsafe(SECRET_BYTES)
 
 
 def _service(session_factory, **env_overrides) -> SettingsService:
@@ -48,7 +50,7 @@ def test_secret_box_round_trip_and_key_change() -> None:
     assert DASHBOARD_KEY not in token
     assert SecretBox(MASTER_SECRET).decrypt(token) == DASHBOARD_KEY
     with pytest.raises(SecretDecryptError):
-        SecretBox("x" * 32).decrypt(token)
+        SecretBox(OTHER_MASTER_SECRET).decrypt(token)
 
 
 async def test_secrets_are_encrypted_and_override_env(session_factory) -> None:

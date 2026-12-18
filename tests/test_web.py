@@ -1,6 +1,7 @@
 """看板与日历：登录、CSRF、转义、反馈、群分级、邮件设置、ICS token。"""
 
 import re
+import secrets
 from pathlib import Path
 
 import httpx
@@ -26,8 +27,11 @@ from note_cue.service.settings_service import UiPreferences
 from tests.fakes import ScriptedCompleter
 from tests.test_notify_service import RecordingNotifier
 
-PASSWORD = "correct-horse-battery"
-CALENDAR_TOKEN = "calendar-token-0123456789"
+SECRET_BYTES = 24
+"""测试用随机口令 / token 的字节数；运行时生成，仓库里不出现像凭据的字面量。"""
+PASSWORD = secrets.token_urlsafe(SECRET_BYTES)
+CALENDAR_TOKEN = secrets.token_urlsafe(SECRET_BYTES)
+SESSION_SECRET = secrets.token_urlsafe(SECRET_BYTES)
 CSRF_PATTERN = re.compile(r'name="csrf_token" value="([^"]+)"')
 XSS_TEXT = "<script>alert(1)</script> 周五晚7点直播"
 INLINE_SCRIPT_PATTERN = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>")
@@ -62,7 +66,7 @@ def _settings(tmp_path: Path, **overrides) -> Settings:
         profile_path=tmp_path / "missing-profile.yaml",
         groups_path=tmp_path / "missing-groups.yaml",
         dashboard_password=PASSWORD,
-        session_secret="s" * 32,
+        session_secret=SESSION_SECRET,
         calendar_token=CALENDAR_TOKEN,
     )
     return Settings(_env_file=None, **{**values, **overrides})
