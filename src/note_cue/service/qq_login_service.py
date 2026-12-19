@@ -18,12 +18,14 @@ from note_cue.consts.llbot_consts import (
     WebuiPasswordSource,
 )
 from note_cue.consts.qq_device_consts import (
+    DEVICE_HIDDEN_STAGES,
     QRCODE_MIN_EXPIRE_SECONDS,
     QRCODE_RETRY_BASE_SECONDS,
     QRCODE_RETRY_MAX_SECONDS,
     QRCODE_STALE_MESSAGE,
     SIGN_REJECTED_HINT_FAILURES,
 )
+from note_cue.consts.qq_wizard_consts import MANAGED_WHILE_ONLINE_STEPS, QqStepStatus, QqWizardStep
 from note_cue.manager.llbot_client import (
     LlbotClient,
     LlbotError,
@@ -35,9 +37,12 @@ from note_cue.manager.llbot_client import (
     WebuiPasswordStatus,
 )
 from note_cue.service.errors import InvalidInputError
+from note_cue.service.qq_device_service import QqDeviceView
 
 logger = logging.getLogger(__name__)
 
+TOKEN_STAGES = frozenset({QqLoginStage.NEED_AUTH_TOKEN, QqLoginStage.CHECKING_AUTH_TOKEN})
+WIZARD_STEPS = tuple(QqWizardStep)
 TOKEN_REJECTED_VALIDATIONS = frozenset({AuthTokenValidation.INVALID, AuthTokenValidation.ERROR})
 MAX_LLBOT_MESSAGE_LENGTH = 200
 """LLBot 返回的提示在页面上最多显示这么多字符。"""
@@ -290,3 +295,95 @@ class QqLoginService:
             if isinstance(entry, dict) and QQ_UIN_PATTERN.fullmatch(str(entry.get("uin") or ""))
         ]
         return tuple(accounts)
+
+
+@dataclass(frozen=True, slots=True)
+class QqWizardStepView:
+    """步骤条上的一步。
+
+    Attributes:
+        step: 哪一步。
+        number: 从 1 开始的序号。
+        status: 已完成、当前或锁定。
+        is_expanded: 页面上是否展开这一步的内容。
+    """
+
+    step: QqWizardStep
+    number: int
+    status: QqStepStatus
+    is_expanded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class QqWizardView:
+    """「QQ 接入」页的步骤引导。
+
+    Attributes:
+        current: 按 LLBot 当前状态应该做的一步。
+        expanded: 页面上展开的一步：通常是 ``current``，用户回看已完成的步骤时是那一步。
+        steps: 全部步骤，按页面顺序。
+        is_manage_open: 已登录时「管理」区域是否默认展开（用户要更换 Token 或查看设备类型）。
+    """
+
+    current: QqWizardStep
+    expanded: QqWizardStep
+    steps: tuple[QqWizardStepView, ...]
+    is_manage_open: bool = False
+
+
+def current_wizard_step(login: QqLoginView, device: QqDeviceView | None) -> QqWizardStep:
+    """按 LLBot 的当前状态算出该做哪一步。
+
+    设备类型默认沿用 LLBot 当前的类型：只有类型未知、或当前 Auth Token 不支持它时才停在「选择登录设备」，
+    否则直接进入「登录」，用户可以回看这一步换类型。
+
+    Args:
+        login: 登录状态。
+        device: 设备类型；LLBot 不可用时为 None。
+
+    Returns:
+        当前步骤。
+    """
+    if login.stage in DEVICE_HIDDEN_STAGES:
+        return QqWizardStep.CONNECT
+    if login.stage in TOKEN_STAGES:
+        return QqWizardStep.TOKEN
+    if login.stage == QqLoginStage.ONLINE:
+        return QqWizardStep.DONE
+    if device is not None and device.needs_choice:
+        return QqWizardStep.DEVICE
+    return QqWizardStep.LOGIN
+
+
+def build_wizard(
+    login: QqLoginView, device: QqDeviceView | None, requested: QqWizardStep | None = None
+) -> QqWizardView:
+    """生成步骤引导：当前步骤之前的为已完成，之后的为锁定。
+
+    Args:
+        login: 登录状态。
+        device: 设备类型；LLBot 不可用时为 None。
+        requested: 用户想回看的步骤（查询参数，已按枚举白名单解析）；只有已完成的步骤可以回看，
+            其余（当前步骤、锁定的步骤）忽略。已登录时 Token 与设备类型改为展开「管理」区域。
+
+    Returns:
+        步骤引导的展示数据。
+    """
+    current = current_wizard_step(login, device)
+    current_index = WIZARD_STEPS.index(current)
+    is_reviewable = requested is not None and WIZARD_STEPS.index(requested) < current_index
+    is_manage_open = is_reviewable and current == QqWizardStep.DONE and requested in MANAGED_WHILE_ONLINE_STEPS
+    expanded = requested if is_reviewable and not is_manage_open and requested is not None else current
+    steps = tuple(
+        QqWizardStepView(step, index + 1, _step_status(index, current_index), step == expanded)
+        for index, step in enumerate(WIZARD_STEPS)
+    )
+    return QqWizardView(current, expanded, steps, is_manage_open)
+
+
+def _step_status(index: int, current_index: int) -> QqStepStatus:
+    if index < current_index:
+        return QqStepStatus.DONE
+    if index == current_index:
+        return QqStepStatus.CURRENT
+    return QqStepStatus.LOCKED
