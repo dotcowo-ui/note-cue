@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Request, Response
 
+from note_cue.api.client_ip import client_key
 from note_cue.api.deps import get_context
 from note_cue.api.security import LoginRateLimiter, secret_equals
 from note_cue.consts.calendar_consts import ICS_MEDIA_TYPE
@@ -14,7 +15,6 @@ router = APIRouter()
 MAX_TOKEN_LENGTH = 256
 HTTP_NOT_FOUND = 404
 HTTP_TOO_MANY_REQUESTS = 429
-UNKNOWN_CLIENT = "unknown"
 calendar_limiter = LoginRateLimiter(max_failures=CALENDAR_MAX_FAILURES)
 """与登录频控同一套实现：按来源地址统计猜错次数。"""
 
@@ -27,7 +27,7 @@ async def calendar_feed(request: Request, token: Annotated[str, Path(max_length=
         HTTPException: token 不对（404）；该来源猜错过多、暂时锁定（429）。
     """
     context = get_context(request)
-    client = request.client.host if request.client else UNKNOWN_CLIENT
+    client = client_key(request)
     if calendar_limiter.is_locked(client):
         raise HTTPException(status_code=HTTP_TOO_MANY_REQUESTS)
     if not secret_equals(token, context.settings.calendar_token.get_secret_value()):

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Form, Path, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
+from note_cue.api.client_ip import client_key
 from note_cue.api.deps import get_context
 from note_cue.api.forms import (
     BarkSettingsForm,
@@ -94,7 +95,6 @@ LLM_CHECK_NOTICES = {
     LlmCheckResult.FAILED: SettingsNotice.LLM_TEST_FAILED,
 }
 
-UNKNOWN_CLIENT = "unknown"
 HTTP_OK = 200
 REENTER_MESSAGE = "地址变了，请重新填写密钥"
 """服务地址换了而密钥栏留空时的提示：旧密钥不会跟着发往新地址。"""
@@ -114,7 +114,7 @@ async def login(
 ) -> Response:
     """校验口令；同一来源连续失败过多会被暂时锁定。"""
     verify_csrf(request, csrf)
-    client = request.client.host if request.client else UNKNOWN_CLIENT
+    client = client_key(request)
     if login_limiter.is_locked(client):
         return await render_page(request, "login.html", {"error": "失败次数过多，请稍后再试"}, HTTP_TOO_MANY_REQUESTS)
     expected = get_context(request).settings.dashboard_password.get_secret_value()

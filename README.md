@@ -166,6 +166,7 @@ push 到 `main` 后，GitHub Actions 在测试和依赖扫描都通过后自动�
 - `~/note-cue/.env` 只在服务器上手工创建（权限 600），至少包含 `DASHBOARD_PASSWORD`、`SESSION_SECRET`、`CALENDAR_TOKEN`、`ONEBOT_TOKEN`；模型、邮件、Bark 在看板「设置」页填写。
 - 仓库 Secrets：`DEPLOY_SSH_KEY`（部署专用私钥）、`DEPLOY_KNOWN_HOSTS`（`ssh-keyscan -p <端口> <主机>` 的输出）、`DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`。
 - 所有端口只绑定服务器的 127.0.0.1；看板用 `ssh -L 8000:127.0.0.1:8000 <服务器>` 后打开 http://127.0.0.1:8000 。
+- 登录与日历 token 的失败频控按真实客户端 IP 统计：`deploy/compose.deploy.yaml` 给 app 设置 `CLIENT_IP_HEADER=EO-Connecting-IP`（EdgeOne 回源时携带的客户端 IP），并把 compose 的 default 网络固定为 `172.29.254.0/24`、只信任其网关 `TRUSTED_PROXY_CIDRS=172.29.254.1/32`——经 docker 端口映射进来的请求在容器里看到的对端地址都是这个网关。对端不在受信网段时忽略该头；头的取值缺失、非法、多值或超长时回退到对端地址并记 WARNING。IPv6 按 /64 归并计数。网段与服务器上已有网络冲突时，两处一起改。本机 `compose.yaml` 不开启。
 - 手工重新部署：Actions 页面重跑最近一次 `ci`；或在服务器上 `bash ~/note-cue/releases/<提交哈希>/deploy/deploy.sh <提交哈希>`。
 
 ## 当前状态
