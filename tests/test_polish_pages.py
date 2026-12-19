@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from note_cue.api.app import create_app
 from note_cue.app_context import build_context
@@ -17,6 +18,7 @@ from note_cue.consts.item_consts import CALENDAR_CONFIDENCE_THRESHOLD, FeedbackV
 from note_cue.consts.time_consts import MILLIS_PER_DAY, MILLIS_PER_HOUR
 from note_cue.consts.web_consts import HomePage, UiLayout
 from note_cue.model.orm import Base, GroupInfo, NoticeItem
+from note_cue.service.agenda import week_of
 from note_cue.service.settings_service import UiPreferences
 from tests.fakes import ScriptedCompleter
 
@@ -282,14 +284,19 @@ def _side(page: str) -> str:
 
 
 async def test_detail_week_card_sits_between_feedback_and_log(polish) -> None:
-    client, _, _, ids = polish
+    client, context, settings, ids = polish
     page = (await client.get(f"/items/{ids[Titles.SOON]}")).text
     side = _side(page)
     feedback = side.index('class="detail-feedback"')
     week = side.index('class="detail-card detail-week-card"')
     log = side.index('class="detail-log"')
     assert feedback < week < log
-    assert 'id="detail-week-title">本周</h2>' in side
+    # 周卡片画的是开始时间（现在 + 1 小时）所在的那一周：周日深夜跑测试时它落在下一周，标题是「所在周」
+    async with context.session_factory() as session:
+        start_at = await session.scalar(select(NoticeItem.start_at).where(NoticeItem.id == ids[Titles.SOON]))
+    today = to_local(now_millis(), settings.tz).date()
+    is_this_week = to_local(start_at, settings.tz).date() in week_of(today)
+    assert f'id="detail-week-title">{"本周" if is_this_week else "所在周"}</h2>' in side
     # 窄屏单列时用的那份仍在时间块里，由样式按宽度二选一
     main = page.split('<div class="detail-main">', 1)[1].split('<aside class="detail-side">', 1)[0]
     assert 'class="detail-week" data-placement="inline"' in main

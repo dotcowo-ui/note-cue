@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from note_cue.api import deps
 from note_cue.api.app import create_app
 from note_cue.app_context import build_context
 from note_cue.clock import from_local
@@ -69,8 +70,9 @@ async def _add(session_factory, *items: NoticeItem) -> None:
 
 @pytest.fixture(autouse=True)
 def fixed_now(monkeypatch: pytest.MonkeyPatch) -> None:
-    """日历页与看板快照共用同一个固定的「现在」。"""
+    """日历页、看板快照与模板里的相对时间文案（「今天 18:00」）共用同一个固定的「现在」，不随真实日期变化。"""
     monkeypatch.setattr(dashboard_service, "now_millis", lambda: NOW)
+    monkeypatch.setattr(deps, "now_millis", lambda: NOW)
 
 
 async def _page(session_factory, anchor: date | None = None, *, is_showing_ignored: bool = False):
