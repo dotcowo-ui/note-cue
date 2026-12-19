@@ -158,6 +158,16 @@ LLBot 的管理接口连续 4 次口令错误（不分来源）会锁定 1 小�
 - 更换 `SESSION_SECRET` 后旧密文无法解密，页面会提示「无法解密，请重填」。
 - 只有启动必需的项留在 `.env`：OneBot 地址与 token、看板口令、`SESSION_SECRET`、日历 token、监听地址和端口，以及运行环境 `APP_ENV`（`dev` / `prod`，默认 `dev`，其他值拒绝启动；只用于邮件里的环境标记，见「邮件对接」）。
 
+## 服务器部署
+
+push 到 `main` 后，GitHub Actions 在测试和依赖扫描都通过后自动部署（`.github/workflows/ci.yml` 的 `deploy` 任务）。服务器访问不了 GitHub 和 Docker Hub，所以镜像在 GitHub 上构建、拉取，经 SSH 用 `docker save | docker load` 传过去；LLBot 镜像只在服务器缺少或版本不对时才传。服务器上的 `deploy/deploy.sh` 切换版本、等看板就绪，并只保留最近 3 个版本的镜像。
+
+- 服务器需要：Docker 与 compose 插件，部署用户在 `docker` 组；部署目录 `~/note-cue`。
+- `~/note-cue/.env` 只在服务器上手工创建（权限 600），至少包含 `DASHBOARD_PASSWORD`、`SESSION_SECRET`、`CALENDAR_TOKEN`、`ONEBOT_TOKEN`；模型、邮件、Bark 在看板「设置」页填写。
+- 仓库 Secrets：`DEPLOY_SSH_KEY`（部署专用私钥）、`DEPLOY_KNOWN_HOSTS`（`ssh-keyscan -p <端口> <主机>` 的输出）、`DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`。
+- 所有端口只绑定服务器的 127.0.0.1；看板用 `ssh -L 8000:127.0.0.1:8000 <服务器>` 后打开 http://127.0.0.1:8000 。
+- 手工重新部署：Actions 页面重跑最近一次 `ci`；或在服务器上 `bash ~/note-cue/deploy/deploy.sh <已加载的提交哈希>`。
+
 ## 当前状态
 
 - 已完成：M1 监听落库、M2 预筛与模型判断、M3 事务整理与推送、M4 ICS 日历、M5 看板与反馈学习，以及邮件对接。全部有单元测试和端到端测试（模拟 OneBot + 假模型），CI 跑 ruff 和 pytest。

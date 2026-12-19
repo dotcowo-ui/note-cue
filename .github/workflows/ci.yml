@@ -39,3 +39,72 @@ jobs:
         run: pip install pip-audit==2.10.1
       - name: Audit locked dependencies
         run: pip-audit -r requirements.lock
+
+  deploy:
+    # main 测试与依赖扫描都通过后部署到服务器。服务器访问不了 GitHub 与 Docker Hub，
+    # 所以镜像在这里构建 / 拉取，经 SSH 以 docker save | docker load 传过去，再由服务器上的 deploy.sh 切换版本。
+    needs: [test, audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      LLBOT_IMAGE: linyuchen/llbot:9.0.13
+      LLBOT_DIGEST: sha256:24e9a9e37773391769a78e4f67d195f39a07e2ea6890cf8825760622daba4f71
+      DEPLOY_DIR: note-cue
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app image
+        run: docker build -t "note-cue:${GITHUB_SHA}" .
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<SSH_CONFIG
+          Host deploy-target
+            HostName ${DEPLOY_HOST}
+            Port ${DEPLOY_PORT}
+            User ${DEPLOY_USER}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+          SSH_CONFIG
+          ssh deploy-target true
+
+      - name: Transfer LLBot image when the server lacks it
+        run: |
+          docker pull -q "linyuchen/llbot@${LLBOT_DIGEST}"
+          docker tag "linyuchen/llbot@${LLBOT_DIGEST}" "${LLBOT_IMAGE}"
+          expected_id="$(docker image inspect --format '{{.Id}}' "${LLBOT_IMAGE}")"
+          remote_id="$(ssh deploy-target "docker image inspect --format '{{.Id}}' ${LLBOT_IMAGE} 2>/dev/null" || echo missing)"
+          if [ "$remote_id" = "$expected_id" ]; then
+            echo "server already has ${LLBOT_IMAGE}"
+            exit 0
+          fi
+          docker save "${LLBOT_IMAGE}" | gzip -1 | ssh deploy-target 'gunzip | docker load'
+          loaded_id="$(ssh deploy-target "docker image inspect --format '{{.Id}}' ${LLBOT_IMAGE}")"
+          test "$loaded_id" = "$expected_id"
+
+      - name: Transfer app image
+        run: docker save "note-cue:${GITHUB_SHA}" | gzip -1 | ssh deploy-target 'gunzip | docker load'
+
+      - name: Upload compose files and deploy script
+        run: |
+          ssh deploy-target "mkdir -p ${DEPLOY_DIR}/deploy"
+          scp compose.yaml "deploy-target:${DEPLOY_DIR}/compose.yaml"
+          scp deploy/compose.deploy.yaml deploy/deploy.sh "deploy-target:${DEPLOY_DIR}/deploy/"
+
+      - name: Deploy
+        run: ssh deploy-target "bash ${DEPLOY_DIR}/deploy/deploy.sh ${GITHUB_SHA}"
