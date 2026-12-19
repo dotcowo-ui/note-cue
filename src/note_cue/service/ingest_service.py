@@ -1,8 +1,11 @@
 """消息接入：把 OneBot 群消息、历史消息、群公告解析、预筛后落库，并维护群列表与同步进度。"""
 
+import asyncio
 import html
 import logging
-from collections.abc import Awaitable, Callable
+from collections import deque
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +25,7 @@ from note_cue.consts.onebot_consts import PostType
 from note_cue.consts.time_consts import MILLIS_PER_SECOND
 from note_cue.dao import group_dao, raw_message_dao, sync_cursor_dao
 from note_cue.dao.database import SessionFactory
+from note_cue.dao.errors import DAOError
 from note_cue.model.orm import NAME_LENGTH, GroupInfo, SyncCursor
 from note_cue.model.schemas import GroupsConfig, ParsedMessage, ProfileConfig
 from note_cue.service.correction_service import find_correction_target
@@ -37,16 +41,93 @@ ForwardResolver = Callable[[str], Awaitable[Any]]
 DROPPED_RESULTS = frozenset({PrefilterResult.DROPPED_TIER, PrefilterResult.DROPPED_NOISE})
 UNKNOWN_SENDER_ID = 0
 
+INGEST_RETRY_QUEUE_SIZE = 200
+"""实时消息落库失败（如数据库被锁）后等待重试的上限；满了丢最旧的并计数告警。"""
+INGEST_RETRY_DELAY_SECONDS = 5.0
+INGEST_RETRY_MAX_ATTEMPTS = 5
+DEFERRED_EVENT_QUEUE_SIZE = 1000
+"""登录账号未知（连上后的初始化未完成）时暂缓的事件上限；满了丢最旧的，靠之后的补漏取回。"""
+QUEUE_DROP_LOG_INTERVAL = 100
+"""暂缓 / 重试队列满时每丢这么多条记一次告警（首条必记）。"""
 
-def _int_or_none(value: Any) -> int | None:
+
+class MalformedMessageError(ValueError):
+    """消息字段类型不对（如 sender 不是对象），无法解析。"""
+
+
+@dataclass(frozen=True)
+class _PreparedMessage:
+    """校验过的消息字段；之后的落库步骤不会再因字段类型出错。"""
+
+    group_id: int
+    message_id: str
+    message_seq: int | None
+    sender_id: int
+    sender_name: str
+    sent_at: int
+    segments: list[dict[str, Any]]
+    is_sender_admin: bool
+    forward_ids: tuple[str, ...]
+
+
+@dataclass
+class _RetryEntry:
+    message: _PreparedMessage
+    attempts: int = 0
+
+
+def int_or_none(value: Any) -> int | None:
+    """把 OneBot 返回的数字字段（可能是字符串）转成 int；转不了时为 None。"""
     try:
         return int(value)
     except (TypeError, ValueError):
         return None
 
 
+def _prepare_message(message: Any, default_group_id: int | None = None) -> _PreparedMessage | None:
+    """校验并取出落库需要的字段。
+
+    Args:
+        message: OneBot 消息事件或历史消息。
+        default_group_id: 消息里没有 ``group_id`` 时使用（历史消息）。
+
+    Returns:
+        校验后的字段；缺 ``group_id`` 或 ``message_id`` 时为 None。
+
+    Raises:
+        MalformedMessageError: 消息、发送者或消息段的结构不对。
+    """
+    if not isinstance(message, dict):
+        raise MalformedMessageError("message is not an object")
+    group_id = int_or_none(message.get("group_id", default_group_id))
+    message_id = message.get("message_id")
+    if group_id is None or message_id is None:
+        return None
+    sender = message.get("sender") or {}
+    if not isinstance(sender, dict):
+        raise MalformedMessageError("sender is not an object")
+    segments = segment_list(message.get("message"))
+    if any(segment.get("data") and not isinstance(segment.get("data"), dict) for segment in segments):
+        raise MalformedMessageError("segment data is not an object")
+    role = sender.get("role")
+    return _PreparedMessage(
+        group_id=group_id,
+        message_id=str(message_id),
+        message_seq=int_or_none(message.get("message_seq")),
+        sender_id=int_or_none(message.get("user_id")) or int_or_none(sender.get("user_id")) or UNKNOWN_SENDER_ID,
+        sender_name=clean_display_name(str(sender.get("card") or sender.get("nickname") or "")),
+        sent_at=(int_or_none(message.get("time")) or 0) * MILLIS_PER_SECOND or now_millis(),
+        segments=segments,
+        is_sender_admin=isinstance(role, str) and role in ADMIN_ROLES,
+        forward_ids=tuple(forward_ids(segments)),
+    )
+
+
 class IngestService:
-    """消息接入服务。``self_id`` 在连上 OneBot 后由 ``get_login_info`` 填入。"""
+    """消息接入服务。``self_id`` 在连上 OneBot 后由 ``get_login_info`` 填入。
+
+    ``self_id`` 未知时到达的实时事件先暂缓，``flush_deferred`` 时再处理；实时消息落库失败时进有上限的重试队列。
+    """
 
     def __init__(
         self,
@@ -69,55 +150,158 @@ class IngestService:
         self.self_id: int | None = None
         self.forward_resolver: ForwardResolver | None = None
         """连上 OneBot 后由同步服务填入；为 None 时合并转发只留占位符。"""
+        self._event_lock = asyncio.Lock()
+        """实时事件、暂缓事件与重试按顺序处理，跟进 / 前情识别依赖先后。"""
+        self._deferred: deque[dict[str, Any]] = deque()
+        self._retry_queue: deque[_RetryEntry] = deque()
+        self._retry_task: asyncio.Task[None] | None = None
+        self.deferred_dropped = 0
+        """暂缓队列满时丢弃的事件累计数。"""
+        self.retry_dropped = 0
+        """重试队列满或重试次数用尽时放弃的消息累计数。"""
+
+    @property
+    def retry_backlog(self) -> int:
+        """等待重试落库的实时消息条数。"""
+        return len(self._retry_queue)
 
     async def sync_groups(self, groups: list[dict[str, Any]]) -> int:
         """同步 ``get_group_list`` 结果：更新群名；配置文件中列出的群以配置为准，其余保留已有分级。
 
         Returns:
-            同步的群数量。
+            同步的群数量（不是对象或没有合法群号的条目跳过）。
         """
         now = now_millis()
+        synced = 0
         async with self._session_factory() as session:
             for entry in groups:
-                group_id = _int_or_none(entry.get("group_id"))
+                group_id = int_or_none(entry.get("group_id")) if isinstance(entry, dict) else None
                 if group_id is None:
                     continue
                 group = await self._ensure_group(session, group_id, now)
                 group.name = str(entry.get("group_name", ""))[:NAME_LENGTH]
                 group.gmt_modified = now
+                synced += 1
             await session.commit()
-        return len(groups)
+        return synced
 
     async def ingest_event(self, event: dict[str, Any]) -> int | None:
         """处理一个 OneBot 事件；只接收群消息事件。
 
+        登录账号未知（连上后的初始化还没完成）时先暂缓：此时 @我 识别不了、合并转发也展开不了。
+        落库失败（如数据库被锁）的消息进有上限的重试队列，稍后自动重试，不直接丢弃。
+
         Returns:
-            新落库消息的 id；非群消息或重复消息返回 None。
+            新落库消息的 id；非群消息、重复、暂缓、畸形或落库失败的消息返回 None。
         """
         is_group_message = event.get("post_type") == PostType.MESSAGE and (
             event.get("message_type") == GROUP_MESSAGE_TYPE
         )
         if not is_group_message:
             return None
+        async with self._event_lock:
+            if self.self_id is None:
+                self._defer(event)
+                return None
+            await self._drain_deferred()
+            return await self._ingest_live(event)
+
+    async def flush_deferred(self) -> int:
+        """处理登录账号就绪前暂缓的事件；同步服务在填入 ``self_id`` 后调用。
+
+        Returns:
+            其中新落库的条数。
+        """
+        async with self._event_lock:
+            return await self._drain_deferred()
+
+    async def retry_failed(self) -> int:
+        """把重试队列里的消息重新落库一轮；仍失败的放回队列，次数用尽的放弃并告警。
+
+        Returns:
+            本轮落库成功（含已存在而跳过）的条数。
+        """
+        async with self._event_lock:
+            entries = list(self._retry_queue)
+            self._retry_queue.clear()
+            succeeded = 0
+            for entry in entries:
+                try:
+                    await self._store_live(entry.message)
+                except DAOError as e:
+                    entry.attempts += 1
+                    if entry.attempts < INGEST_RETRY_MAX_ATTEMPTS:
+                        self._retry_queue.append(entry)
+                        continue
+                    self.retry_dropped += 1
+                    logger.error(
+                        "store message gave up after retries, group=%s, attempts=%d: %s",
+                        mask_id(entry.message.group_id),
+                        entry.attempts,
+                        e,
+                    )
+                    continue
+                succeeded += 1
+            return succeeded
+
+    async def close(self) -> None:
+        """关闭应用时调用，须在数据库引擎释放之前：停止后台重试任务，再把重试队列里剩下的消息做最后一次落库。
+
+        仍写不进去的只记一条带条数的告警（不带内容），由下次启动后的补漏取回。
+        """
+        task = self._retry_task
+        self._retry_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            # 只等后台任务结束、不取它的结果：它被取消是预期的；若是调用方自己被取消，wait 会照常抛出
+            await asyncio.wait([task])
+        if not self._retry_queue:
+            return
+        pending = len(self._retry_queue)
+        unsaved = pending - await self.retry_failed()
+        self._retry_queue.clear()
+        if unsaved:
+            logger.warning("store message failed at shutdown, unsaved=%d, next backfill will recover them", unsaved)
+
+    async def get_last_message_seq(self, group_id: int) -> int:
+        """某个群已同步到的最大消息序号（同步游标）；没有记录时为 0。"""
         async with self._session_factory() as session:
-            raw_id = await self._store_message(session, event)
-            await session.commit()
-        return raw_id
+            return await sync_cursor_dao.get_last_message_seq(session, group_id)
 
     async def ingest_history(self, group_id: int, messages: list[dict[str, Any]]) -> int:
         """补漏：落库 ``get_group_msg_history`` 返回的消息，已存在的自动跳过。
 
+        先在事务外把需要展开的合并转发取回来，再开一个短事务写库：取转发要等网络，
+        不能在持有 SQLite 写锁时等。结构不对的消息跳过并计数，不让整批回滚。
+
         Returns:
             新落库条数。
+
+        Raises:
+            DAOError: 写库失败（整批回滚，可在下次补漏时重来）。
         """
+        prepared_messages: list[_PreparedMessage] = []
+        skipped = 0
+        for message in messages:
+            try:
+                prepared = _prepare_message(message, group_id)
+            except MalformedMessageError:
+                prepared = None
+            if prepared is None:
+                skipped += 1
+                continue
+            prepared_messages.append(prepared)
+        if skipped:
+            logger.warning("skipped malformed history messages, group=%s, skipped=%d", mask_id(group_id), skipped)
+        forward_texts = await self._resolve_forwards(prepared_messages)
         inserted = 0
         max_seq = 0
         async with self._session_factory() as session:
-            for message in messages:
-                message.setdefault("group_id", group_id)
-                if await self._store_message(session, message) is not None:
+            for prepared in prepared_messages:
+                texts = forward_texts.get((prepared.group_id, prepared.message_id), {})
+                if await self._store_prepared(session, prepared, texts) is not None:
                     inserted += 1
-                max_seq = max(max_seq, _int_or_none(message.get("message_seq")) or 0)
+                max_seq = max(max_seq, prepared.message_seq or 0)
             await self._advance_cursor(session, group_id, message_seq=max_seq)
             await session.commit()
         return inserted
@@ -138,7 +322,7 @@ class IngestService:
                 notice_id = notice.get("notice_id") or notice.get("fid")
                 body = notice.get("message") or notice.get("msg") or {}
                 text = html.unescape(str(body.get("text", "") if isinstance(body, dict) else body)).strip()
-                published = _int_or_none(notice.get("publish_time")) or 0
+                published = int_or_none(notice.get("publish_time")) or 0
                 if not notice_id or not text:
                     continue
                 segments = [{"type": SegmentType.TEXT, "data": {"text": text}}]
@@ -147,7 +331,7 @@ class IngestService:
                     group_id=group_id,
                     message_id=f"{ANNOUNCEMENT_MESSAGE_ID_PREFIX}{notice_id}",
                     message_seq=None,
-                    sender_id=_int_or_none(notice.get("sender_id")) or UNKNOWN_SENDER_ID,
+                    sender_id=int_or_none(notice.get("sender_id")) or UNKNOWN_SENDER_ID,
                     sender_name="",
                     sent_at=published * MILLIS_PER_SECOND,
                     segments=segments,
@@ -170,34 +354,129 @@ class IngestService:
             groups = await group_dao.list_groups(session)
         return [group.group_id for group in groups if group.tier != GroupTier.IGNORE]
 
-    async def _store_message(self, session: AsyncSession, message: dict[str, Any]) -> int | None:
-        group_id = _int_or_none(message.get("group_id"))
-        message_id = message.get("message_id")
-        if group_id is None or message_id is None:
+    def _defer(self, event: dict[str, Any]) -> None:
+        if len(self._deferred) >= DEFERRED_EVENT_QUEUE_SIZE:
+            self._deferred.popleft()
+            self.deferred_dropped += 1
+            if self.deferred_dropped % QUEUE_DROP_LOG_INTERVAL == 1:
+                logger.warning("deferred event queue full, dropped oldest, total_dropped=%d", self.deferred_dropped)
+        self._deferred.append(event)
+
+    async def _drain_deferred(self) -> int:
+        """调用方须持有 ``_event_lock``。"""
+        stored = 0
+        while self._deferred:
+            if await self._ingest_live(self._deferred.popleft()) is not None:
+                stored += 1
+        return stored
+
+    async def _ingest_live(self, event: dict[str, Any]) -> int | None:
+        """落库一条实时消息；畸形的跳过，写库失败的进重试队列。调用方须持有 ``_event_lock``。"""
+        try:
+            prepared = _prepare_message(event)
+        except MalformedMessageError as e:
+            logger.warning("skip malformed message: %s", e)
+            return None
+        if prepared is None:
             logger.warning("skip message without group_id or message_id")
             return None
-        tier = await self._tier_of(session, group_id)
+        try:
+            return await self._store_live(prepared)
+        except DAOError as e:
+            self._enqueue_retry(_RetryEntry(prepared))
+            logger.warning(
+                "store message failed, queued for retry, group=%s, backlog=%d: %s",
+                mask_id(prepared.group_id),
+                len(self._retry_queue),
+                e,
+            )
+            return None
+
+    async def _store_live(self, prepared: _PreparedMessage) -> int | None:
+        """先在事务外展开合并转发，再用短事务写入消息并推进同步游标。"""
+        forward_texts = await self._resolve_forwards([prepared])
+        async with self._session_factory() as session:
+            texts = forward_texts.get((prepared.group_id, prepared.message_id), {})
+            raw_id = await self._store_prepared(session, prepared, texts)
+            if prepared.message_seq is not None:
+                await self._advance_cursor(session, prepared.group_id, message_seq=prepared.message_seq)
+            await session.commit()
+        return raw_id
+
+    def _enqueue_retry(self, entry: _RetryEntry) -> None:
+        if len(self._retry_queue) >= INGEST_RETRY_QUEUE_SIZE:
+            dropped = self._retry_queue.popleft()
+            self.retry_dropped += 1
+            if self.retry_dropped % QUEUE_DROP_LOG_INTERVAL == 1:
+                logger.warning(
+                    "ingest retry queue full, dropped oldest, group=%s, total_dropped=%d",
+                    mask_id(dropped.message.group_id),
+                    self.retry_dropped,
+                )
+        self._retry_queue.append(entry)
+        if self._retry_task is None or self._retry_task.done():
+            self._retry_task = asyncio.create_task(self._retry_loop())
+
+    async def _retry_loop(self) -> None:
+        while self._retry_queue:
+            await asyncio.sleep(INGEST_RETRY_DELAY_SECONDS)
+            try:
+                await self.retry_failed()
+            except Exception:
+                # 非数据库错误（如展开转发的回调出错）：记录后结束本轮，队列保留，下次失败入队时重新启动
+                logger.exception("ingest retry loop failed, backlog=%d", len(self._retry_queue))
+                return
+
+    async def _resolve_forwards(
+        self, prepared_messages: Sequence[_PreparedMessage]
+    ) -> dict[tuple[int, str], dict[str, str]]:
+        """展开消息里的合并转发：管理员把别的群的通知合并转发过来时，内容不在消息本身里。
+
+        在任何写事务之外调用（取转发要等网络）。补漏时同一条消息会反复出现，已落库的不再取；忽略的群不取。
+
+        Returns:
+            (群号, 消息 id) → {转发 id: 展开文本}。
+        """
+        resolver = self.forward_resolver
+        wanted = [prepared for prepared in prepared_messages if prepared.forward_ids]
+        if resolver is None or not wanted:
+            return {}
+        to_fetch: list[_PreparedMessage] = []
+        async with self._session_factory() as session:
+            for group_id in {prepared.group_id for prepared in wanted}:
+                if await self._peek_tier(session, group_id) == GroupTier.IGNORE:
+                    continue
+                in_group = [prepared for prepared in wanted if prepared.group_id == group_id]
+                existing = await raw_message_dao.list_existing_message_ids(
+                    session, group_id, [prepared.message_id for prepared in in_group]
+                )
+                to_fetch.extend(prepared for prepared in in_group if prepared.message_id not in existing)
+        texts: dict[tuple[int, str], dict[str, str]] = {}
+        for prepared in to_fetch:
+            texts[(prepared.group_id, prepared.message_id)] = {
+                forward_id: render_forward(await resolver(forward_id)) for forward_id in prepared.forward_ids
+            }
+        return texts
+
+    async def _store_prepared(
+        self, session: AsyncSession, prepared: _PreparedMessage, forward_texts: dict[str, str]
+    ) -> int | None:
+        tier = await self._tier_of(session, prepared.group_id)
         if tier == GroupTier.IGNORE:
             return None
-        segments = segment_list(message.get("message"))
-        forward_texts = await self._forward_texts(session, group_id, str(message_id), segments)
-        parsed = parse_segments(segments, self.self_id, forward_texts)
-        sender = message.get("sender") or {}
-        sender_id = _int_or_none(message.get("user_id")) or _int_or_none(sender.get("user_id")) or UNKNOWN_SENDER_ID
-        sent_at = (_int_or_none(message.get("time")) or 0) * MILLIS_PER_SECOND or now_millis()
-        sender_name = clean_display_name(str(sender.get("card") or sender.get("nickname") or ""))
+        parsed = parse_segments(prepared.segments, self.self_id, forward_texts)
         values = self._row_values(
-            group_id=group_id,
-            message_id=str(message_id),
-            message_seq=_int_or_none(message.get("message_seq")),
-            sender_id=sender_id,
-            sender_name=sender_name,
-            sent_at=sent_at,
-            segments=segments,
+            group_id=prepared.group_id,
+            message_id=prepared.message_id,
+            message_seq=prepared.message_seq,
+            sender_id=prepared.sender_id,
+            sender_name=prepared.sender_name,
+            sent_at=prepared.sent_at,
+            segments=prepared.segments,
             parsed=parsed,
             is_announcement=False,
             tier=tier,
-            is_sender_admin=sender.get("role") in ADMIN_ROLES,
+            is_sender_admin=prepared.is_sender_admin,
         )
         if await self._is_follow_up(session, values):
             values["prefilter_result"] = PrefilterResult.FOLLOW_UP
@@ -208,29 +487,11 @@ class IngestService:
             await self._promote_lead_in(session, values)
             logger.info(
                 "stored message, group=%s, segments=%s, prefilter=%s",
-                mask_id(group_id),
+                mask_id(prepared.group_id),
                 list(parsed.segment_types),
                 values["prefilter_result"],
             )
         return raw_id
-
-    async def _forward_texts(
-        self, session: AsyncSession, group_id: int, message_id: str, segments: list[dict[str, Any]]
-    ) -> dict[str, str]:
-        """展开消息里的合并转发：管理员把别的群的通知合并转发过来时，内容不在消息本身里。
-
-        补漏时同一条消息会反复出现，已落库的不再取。
-        """
-        ids = forward_ids(segments)
-        resolver = self.forward_resolver
-        if not ids or resolver is None:
-            return {}
-        if await raw_message_dao.get_by_message_id(session, group_id, message_id) is not None:
-            return {}
-        texts: dict[str, str] = {}
-        for forward_id in ids:
-            texts[forward_id] = render_forward(await resolver(forward_id))
-        return texts
 
     async def _is_follow_up(self, session: AsyncSession, values: dict[str, Any]) -> bool:
         """被丢弃的消息若紧跟同一发送者的上一条待处理消息（且尚未处理），视为补充说明。
@@ -330,6 +591,14 @@ class IngestService:
             "gmt_create": now,
             "gmt_modified": now,
         }
+
+    async def _peek_tier(self, session: AsyncSession, group_id: int) -> GroupTier:
+        """只读地取群分级：库里没有这个群时按配置推断，不插入。"""
+        group = await group_dao.get_group(session, group_id)
+        if group is not None:
+            return GroupTier(group.tier)
+        rule = self._groups_config.rule_for(group_id)
+        return rule.tier if rule else self._groups_config.default_tier
 
     async def _tier_of(self, session: AsyncSession, group_id: int) -> GroupTier:
         group = await self._ensure_group(session, group_id, now_millis())

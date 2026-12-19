@@ -1,5 +1,6 @@
 """OneBot 11 消息段解析：纯文本、@ 标记、回复引用、合并转发。"""
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,12 +15,32 @@ from note_cue.consts.message_consts import (
 )
 from note_cue.model.schemas import ParsedMessage
 
+logger = logging.getLogger(__name__)
+
+_string_format_warned = False
+"""string 格式的告警只记一次：上报格式配错时每条消息都会命中，没必要刷屏。"""
+
 
 def segment_list(message: Any) -> list[dict[str, Any]]:
-    """取出 array 格式的消息段列表；string 格式或缺失时返回空列表。"""
+    """取出 array 格式的消息段列表；string 格式或缺失时返回空列表。
+
+    收到 string 格式（CQ 码字符串）时记一次告警：这说明 OneBot 实现的上报格式被设成了 string，
+    所有消息都会解析成空文本而被丢弃。告警里不带消息内容。
+    """
+    if isinstance(message, str):
+        _warn_string_format_once()
+        return []
     if not isinstance(message, list):
         return []
     return [segment for segment in message if isinstance(segment, dict)]
+
+
+def _warn_string_format_once() -> None:
+    global _string_format_warned
+    if _string_format_warned:
+        return
+    _string_format_warned = True
+    logger.warning("onebot message is in string (CQ code) format, expected array; set the message post format to array")
 
 
 def forward_ids(segments: list[dict[str, Any]]) -> list[str]:

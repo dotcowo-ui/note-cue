@@ -69,8 +69,9 @@ async def test_notify_is_idempotent_and_retries_failures(session_factory) -> Non
     title, body, is_urgent = notifier.sent[0]
     assert title == "【新通知】班会" and "地点：A301" in body and is_urgent
     async with session_factory() as session:
-        results = list(await session.scalars(select(NotificationLog.result).order_by(NotificationLog.id)))
-    assert results == [NotifyResult.FAILED, NotifyResult.SENT]
+        logs = list(await session.scalars(select(NotificationLog)))
+    # 失败后重试在同一行上累加次数，成功后改为已发送
+    assert [(log.result, log.attempts) for log in logs] == [(NotifyResult.SENT, 2)]
 
 
 async def test_reminder_digest_and_ignored(session_factory) -> None:
@@ -139,7 +140,7 @@ async def test_channel_filter_and_test_message(session_factory) -> None:
     bark, mail = RecordingNotifier(), RecordingNotifier(channel=NotifyChannel.EMAIL)
     service = NotifyService(session_factory, [bark, mail], TZ)
     assert await service.notify_item(item_id, NotifyKind.IMMEDIATE, {NotifyChannel.EMAIL}) == 1
-    assert bark.messages == [] and mail.messages[0].mail_subject == "[note-cue][新通知] 班会"
+    assert bark.messages == [] and mail.messages[0].mail_subject == "【DEV】[note-cue][新通知] 班会"
     assert mail.messages[0].item_id == item_id
     assert service.has_channel(NotifyChannel.EMAIL) and not service.has_channel(NotifyChannel.QQ)
     assert await service.send_test(NotifyChannel.EMAIL) is True

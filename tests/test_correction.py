@@ -136,4 +136,6 @@ async def test_retry_gives_up_after_max_attempts(session_factory) -> None:
         await service.retry_failed()
     async with session_factory() as session:
         logs = list(await session.scalars(select(NotificationLog)))
-    assert len(logs) == MAX_NOTIFY_ATTEMPTS and all(log.result == NotifyResult.FAILED for log in logs)
+    # 同一个去重键只有一行，失败重试在原行上累加次数，到上限后不再尝试
+    assert len(logs) == 1 and logs[0].result == NotifyResult.FAILED and logs[0].attempts == MAX_NOTIFY_ATTEMPTS
+    assert len(notifier.messages) == 0 and notifier.fail_times == 2

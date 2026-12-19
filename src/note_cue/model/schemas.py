@@ -1,5 +1,6 @@
 """pydantic Schema 与数据类（DTO / BO 层）：配置文件、模型输出、流水线中间对象。"""
 
+import re
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field, field_validator
@@ -22,6 +23,17 @@ MIN_GROUP_ID = 10_000
 MAX_GROUP_ID = 99_999_999_999
 
 ProfileEntries = list[str]
+
+_LINE_BREAK_PATTERN = re.compile(r"[\r\n\v\f\x85\u2028\u2029]+")
+LINE_BREAK_REPLACEMENT = " "
+
+
+def to_single_line(value: str) -> str:
+    """把各种换行符（含 Unicode 行 / 段分隔符）压成一个空格。
+
+    模型输出的字段会逐行拼进邮件纯文本等「一行一个字段」的格式，换行会让它伪造出别的字段。
+    """
+    return _LINE_BREAK_PATTERN.sub(LINE_BREAK_REPLACEMENT, value)
 
 
 def _validate_entries(values: ProfileEntries) -> ProfileEntries:
@@ -98,6 +110,12 @@ class LlmJudgement(BaseModel):
         # 模型偶尔会输出枚举外的类别，归为 other 而不是整条判废
         return value if value in set(ItemCategory) else ItemCategory.OTHER
 
+    @field_validator("title", "summary", "location", "action_required", "reason", mode="before")
+    @classmethod
+    def _single_line(cls, value: object) -> object:
+        # 先于长度校验执行：换行压成空格后再按长度上限判断
+        return to_single_line(value) if isinstance(value, str) else value
+
     @field_validator("start_time", "deadline", "location", "action_required", mode="before")
     @classmethod
     def _blank_to_none(cls, value: object) -> object:
@@ -158,4 +176,3 @@ class Candidate:
     related_item: RelatedItem | None = None
     discussion: list[DiscussionLine] = field(default_factory=list)
     """同群其他人（以及发起人未被并入的发言）在这段对话里的讨论，可能修改了原通知。"""
-    extra: dict[str, str] = field(default_factory=dict)

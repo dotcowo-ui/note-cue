@@ -5,6 +5,8 @@
 
 from enum import StrEnum
 
+from note_cue.consts.time_consts import MILLIS_PER_DAY
+
 
 class ActionName(StrEnum):
     """本项目用到的 OneBot 动作名。"""
@@ -36,10 +38,21 @@ AUTH_SCHEME = "Bearer"
 
 ACTION_TIMEOUT_SECONDS = 15.0
 EVENT_QUEUE_SIZE = 1000
-"""已收到、尚未处理的事件上限；队列满时接收循环等待，断线后未处理的事件由重连后的补漏取回。"""
+"""已收到、尚未处理的事件上限；队列满时丢弃最旧的事件并计数告警，接收循环不阻塞，保证动作响应总能读到。"""
+EVENT_DROP_LOG_INTERVAL = 100
+"""事件队列满时每丢弃这么多条记一次告警（首条必记），避免积压时刷屏。"""
 RECONNECT_INITIAL_DELAY_SECONDS = 1.0
 RECONNECT_MAX_DELAY_SECONDS = 60.0
 RECONNECT_BACKOFF_FACTOR = 2.0
+ON_CONNECTED_RETRY_INITIAL_DELAY_SECONDS = 1.0
+ON_CONNECTED_RETRY_MAX_DELAY_SECONDS = 60.0
+"""连上后的初始化（登录信息、群列表、补漏）失败时按指数退避重试，直到成功或连接断开。"""
 
 HISTORY_FETCH_COUNT = 50
-"""每次连上后每个群拉取的最近历史消息条数，用于补漏。"""
+"""补漏时每次 ``get_group_msg_history`` 请求的条数（一页）。"""
+HISTORY_BACKFILL_MAX_MESSAGES = 1000
+"""补漏往回翻页时每个群最多取的消息条数；到上限仍没接上同步游标就告警「有缺口」。"""
+HISTORY_BACKFILL_MAX_SPAN_MILLIS = MILLIS_PER_DAY
+"""补漏往回翻页的时间跨度上限：取到的最早消息早于此刻减去该跨度就停。"""
+HISTORY_BACKFILL_MAX_PAGES = HISTORY_BACKFILL_MAX_MESSAGES // HISTORY_FETCH_COUNT + 1
+"""翻页次数的硬上限：即使实现的分页行为异常（每页条数很少等）也不会无限请求。"""

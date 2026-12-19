@@ -1,16 +1,46 @@
 """看板查询与群分级管理。"""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from note_cue.clock import day_key, now_millis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from note_cue.clock import day_key, from_local, now_millis, to_local
 from note_cue.consts.group_consts import GroupTier
+from note_cue.consts.item_consts import ACTIVE_STATUSES, ItemStatus, Urgency
+from note_cue.consts.time_consts import MILLIS_PER_DAY
+from note_cue.consts.web_consts import (
+    ACTIVITY_BAR_LEVELS,
+    GROUP_ACTIVITY_DAYS,
+    MAX_AGENDA_ITEMS,
+    MAX_OVERDUE_ITEMS,
+    OVERDUE_LOOKBACK_DAYS,
+    UPCOMING_TIMELINE_DAYS,
+    InboxSortField,
+    ListScope,
+)
 from note_cue.dao import feedback_dao, group_dao, item_dao, llm_usage_dao, notification_dao, raw_message_dao
 from note_cue.dao.database import SessionFactory
 from note_cue.dao.item_dao import ItemQuery
 from note_cue.dao.llm_usage_dao import UsageSummary
 from note_cue.model.orm import Feedback, GroupInfo, NoticeItem, NotificationLog
+from note_cue.service.agenda import (
+    AgendaSection,
+    DetailDay,
+    ItemView,
+    RailView,
+    build_rail,
+    build_view,
+    detail_week,
+    group_into_sections,
+    local_midnight,
+)
 from note_cue.service.errors import InvalidInputError, ItemNotFoundError
+
+ARCHIVED_STATUSES = (ItemStatus.IGNORED, ItemStatus.EXPIRED)
+"""「已归档」页包含的状态。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +61,134 @@ class ItemDetail:
     notifications: list[NotificationLog]
     group_names: dict[int, str]
     """群号到群名，来源消息展示用。"""
+    view: ItemView
+    """与列表页同口径的展示数据（相对时间、语气、锚点是否截止时间、是否已逾期）。"""
+    week: list[DetailDay]
+    """锚点所在周（没有锚点则本周）的七天，标出今天、锚点日、改期前的原定日。"""
+
+    @property
+    def is_confirmed(self) -> bool:
+        """已确认相关：状态为已确认，或已过期且人工确认过（这时不再显示「确认」按钮）。"""
+        return self.item.status == ItemStatus.CONFIRMED or self.view.is_confirmed_expired
+
+    @property
+    def is_ignored(self) -> bool:
+        """已忽略（这时不再显示「忽略」按钮）。"""
+        return self.item.status == ItemStatus.IGNORED
+
+
+@dataclass(frozen=True, slots=True)
+class NavCounts:
+    """侧边栏导航上的数字。"""
+
+    today: int
+    """已逾期加上今天的事务数。"""
+    inbox: int
+    """待确认加上已逾期的事务数。"""
+
+
+@dataclass(frozen=True, slots=True)
+class BoardSnapshot:
+    """某一时刻的活跃事务与逾期事务，「今天」「收件箱」、右栏、导航计数都从它算出，避免重复查库。
+
+    事务多于上限时 ``views`` 只含按时间紧迫度排在前面的那些，``total`` 与导航计数仍是库里的真实数量。
+    """
+
+    now: int
+    views: list[ItemView]
+    """活跃事务与已逾期事务的展示数据，未排序。"""
+    total: int
+    """符合载入条件的事务总数（活跃 + 已逾期），不受条数上限影响。"""
+    counts: NavCounts
+    """侧边栏导航计数（按 COUNT 统计，不受载入条件和条数上限影响）。"""
+
+    @property
+    def is_truncated(self) -> bool:
+        """事务多于上限，``views`` 只含最紧迫的一部分。"""
+        return len(self.views) < self.total
+
+    def nav_counts(self) -> NavCounts:
+        """导航计数。"""
+        return self.counts
+
+
+@dataclass(frozen=True, slots=True)
+class ListPage:
+    """列表页的数据，两种板式共用。"""
+
+    scope: ListScope
+    sections: list[AgendaSection]
+    """分组列表；不分组的页面只有一个 ``bucket`` 为 None 的分组。"""
+    total: int
+    """符合条件的事务总数；分组页被截断时大于实际列出的条数。"""
+    page: int
+    page_count: int
+    is_truncated: bool = False
+    """分组页的事务多于上限，只列出了最紧迫的那些（页面上给出提示）。"""
+
+    @property
+    def is_agenda(self) -> bool:
+        """是否日程类列表页（「今天」「收件箱」）：显示本周周条、列表 / 日历切换。"""
+        return self.scope in (ListScope.TODAY, ListScope.INBOX)
+
+    @property
+    def is_grouped(self) -> bool:
+        """是否按时间分组：日程类列表页按默认的时间紧迫度排时分组；收件箱改按别的字段排时平铺。"""
+        return self.is_agenda and any(section.bucket is not None for section in self.sections)
+
+    @property
+    def views(self) -> list[ItemView]:
+        """按页面上的先后顺序排好的全部事务（分诊板式的上下切换用）。"""
+        return [view for section in self.sections for view in section.views]
+
+    def find(self, item_id: int | None) -> ItemView | None:
+        """按 id 找当前页里的事务；没给 id 或不在当前页时返回 None。"""
+        return next((view for view in self.views if view.item.id == item_id), None)
+
+
+@dataclass(frozen=True, slots=True)
+class GroupView:
+    """群分级页的一行。"""
+
+    group: GroupInfo
+    daily_counts: tuple[int, ...]
+    """最近若干天每天的消息数，旧的在前，最后一个是今天。"""
+    bar_levels: tuple[int, ...]
+    """与 ``daily_counts`` 对应的柱高档位，0 到 ``ACTIVITY_BAR_LEVELS``，全页统一按最忙的一天归一。"""
+    message_total: int
+    item_count: int
+
+
+INBOX_SORT_KEYS: dict[InboxSortField, Callable[[ItemView], tuple[bool, int, int]]] = {
+    # 没有截止时间的排最后；同截止时间新建的在前
+    InboxSortField.DEADLINE: lambda view: (
+        view.item.deadline_at is None,
+        view.item.deadline_at or 0,
+        -view.item.id,
+    ),
+    InboxSortField.CREATED: lambda view: (False, -view.item.gmt_create, -view.item.id),
+}
+"""收件箱平铺排序的排序键（``URGENCY`` 走按时间分组，不在表里）。与 ``/items`` 的同名排序同口径。"""
+
+
+def _flat_page(scope: ListScope, views: list[ItemView], total: int, page: int, page_size: int) -> ListPage:
+    page_count = max(1, (total + page_size - 1) // page_size)
+    return ListPage(scope, [AgendaSection(None, views)], total, page, page_count)
+
+
+def _is_overdue(item: NoticeItem, *, has_feedback: bool, now: int) -> bool:
+    """与 ``item_dao.list_recent_expired_unhandled`` 同口径：自动过期、从未反馈、开始或截止时间在回看窗口内。"""
+    if item.status != ItemStatus.EXPIRED or has_feedback:
+        return False
+    overdue_after = now - OVERDUE_LOOKBACK_DAYS * MILLIS_PER_DAY
+    return any(value is not None and value >= overdue_after for value in (item.start_at, item.deadline_at))
+
+
+def _bar_level(count: int, busiest: int) -> int:
+    """消息数换成柱高档位；有消息就至少一档，免得和「没有消息」分不清。"""
+    if count <= 0 or busiest <= 0:
+        return 0
+    return max(1, round(count * ACTIVITY_BAR_LEVELS / busiest))
 
 
 class DashboardService:
@@ -54,10 +212,166 @@ class DashboardService:
                 usage_today=await llm_usage_dao.summarize_day(session, day_key(now_millis(), self._tz)),
             )
 
-    async def list_items(self, query: ItemQuery) -> tuple[list[NoticeItem], int]:
-        """分页列出事务。"""
+    def _tomorrow_start(self, now: int) -> int:
+        tomorrow = to_local(now, self._tz).date() + timedelta(days=1)
+        return from_local(local_midnight(tomorrow, self._tz), self._tz)
+
+    async def _count_nav(self, session: AsyncSession, now: int, overdue: int | None = None) -> NavCounts:
+        """导航计数；``overdue`` 为调用方已经数过的不限紧急度的已逾期数，传入可省一次查询。"""
+        if overdue is None:
+            overdue_after = now - OVERDUE_LOOKBACK_DAYS * MILLIS_PER_DAY
+            overdue = await item_dao.count_recent_expired_unhandled(session, overdue_after)
+        due_today = await item_dao.count_due_by(session, now, self._tomorrow_start(now))
+        pending = await item_dao.count_active(session, statuses=(ItemStatus.PENDING,))
+        return NavCounts(today=due_today + overdue, inbox=pending + overdue)
+
+    async def nav_counts(self) -> NavCounts:
+        """侧边栏导航计数：几条 COUNT 查询，不载入事务。
+
+        Raises:
+            DAOError: 查询失败。
+        """
         async with self._session_factory() as session:
-            return await item_dao.list_page(session, query)
+            return await self._count_nav(session, now_millis())
+
+    async def _load_snapshot(
+        self,
+        session: AsyncSession,
+        now: int,
+        labels: dict[int, str],
+        statuses: Sequence[str],
+        urgency: Urgency | None,
+        counts: NavCounts | None = None,
+    ) -> BoardSnapshot:
+        overdue_after = now - OVERDUE_LOOKBACK_DAYS * MILLIS_PER_DAY
+        active = await item_dao.list_active(session, MAX_AGENDA_ITEMS, statuses=statuses, urgency=urgency)
+        overdue = await item_dao.list_recent_expired_unhandled(
+            session, overdue_after, MAX_OVERDUE_ITEMS, urgency=urgency
+        )
+        overdue_total = await item_dao.count_recent_expired_unhandled(session, overdue_after, urgency=urgency)
+        total = await item_dao.count_active(session, statuses=statuses, urgency=urgency) + overdue_total
+        if counts is None:
+            counts = await self._count_nav(session, now, overdue_total if urgency is None else None)
+        views = [build_view(item, now, self._tz, labels) for item in active]
+        views += [build_view(item, now, self._tz, labels, is_overdue=True) for item in overdue]
+        return BoardSnapshot(now, views, total, counts)
+
+    async def snapshot(
+        self, *, statuses: Sequence[str] = ACTIVE_STATUSES, urgency: Urgency | None = None
+    ) -> BoardSnapshot:
+        """载入活跃事务与已逾期事务（最近几天自动过期且从未处理过的）。
+
+        事务多于 ``MAX_AGENDA_ITEMS`` 时按时间紧迫度取前面的（时间早的在前，没有时间的最后）。
+
+        Args:
+            statuses: 活跃事务里只载入这些状态（收件箱传待确认）；已逾期事务总是载入。
+            urgency: 只载入某个紧急度；None 表示不限。
+
+        Raises:
+            DAOError: 查询失败。
+        """
+        now = now_millis()
+        async with self._session_factory() as session:
+            labels = await group_dao.get_group_labels(session)
+            return await self._load_snapshot(session, now, labels, statuses, urgency)
+
+    async def snapshot_with_full(
+        self, *, statuses: Sequence[str], urgency: Urgency | None
+    ) -> tuple[BoardSnapshot, BoardSnapshot]:
+        """按条件载入的快照，加上全部活跃事务的快照（聚焦板式右栏用），共用一次会话、群标签和导航计数。
+
+        Raises:
+            DAOError: 查询失败。
+        """
+        now = now_millis()
+        async with self._session_factory() as session:
+            labels = await group_dao.get_group_labels(session)
+            full = await self._load_snapshot(session, now, labels, ACTIVE_STATUSES, None)
+            filtered = await self._load_snapshot(session, now, labels, statuses, urgency, full.counts)
+        return filtered, full
+
+    def agenda(
+        self,
+        snapshot: BoardSnapshot,
+        scope: ListScope,
+        urgency: Urgency | None = None,
+        sort: InboxSortField = InboxSortField.URGENCY,
+    ) -> ListPage:
+        """「今天」「收件箱」列表页：默认按时间分组；``sort`` 选了别的字段时不分组，平铺排序。
+
+        Args:
+            scope: ``TODAY``（全部活跃事务）或 ``INBOX``（只看待确认）；两者都带上已逾期。
+            urgency: 只看某个紧急度；None 表示不限。快照已按同样条件载入时，总数取快照里的真实总数。
+            sort: 排序方式；快照被截断时排的是载入的那些（按时间紧迫度取的前若干条）。
+        """
+        views = snapshot.views
+        if scope == ListScope.INBOX:
+            views = [view for view in views if view.is_overdue or view.item.status == ItemStatus.PENDING]
+        if urgency is not None:
+            views = [view for view in views if view.item.urgency == urgency]
+        # 快照按别的条件载入、这里又筛掉了一部分时，只能报出筛出来的条数
+        total = snapshot.total if len(views) == len(snapshot.views) else len(views)
+        sort_key = INBOX_SORT_KEYS.get(sort)
+        if sort_key is None:
+            return ListPage(scope, group_into_sections(views), total, 1, 1, is_truncated=snapshot.is_truncated)
+        sections = [AgendaSection(None, sorted(views, key=sort_key))]
+        return ListPage(scope, sections, total, 1, 1, is_truncated=snapshot.is_truncated)
+
+    def rail(self, snapshot: BoardSnapshot, month: date | None = None) -> RailView:
+        """聚焦板式右栏：只看还在活跃的事务，已逾期的不进倒计时和月历。
+
+        Args:
+            month: 月历显示的月份（已校验在日历允许的年份范围内）；None 表示本月。月历上的圆点只来自快照里的活跃事务。
+        """
+        active = [view for view in snapshot.views if not view.is_overdue]
+        return build_rail(active, snapshot.now, self._tz, UPCOMING_TIMELINE_DAYS, month)
+
+    async def _load_paged(
+        self, session: AsyncSession, now: int, labels: dict[int, str], scope: ListScope, query: ItemQuery
+    ) -> ListPage:
+        if scope == ListScope.ARCHIVE:
+            query = ItemQuery(ARCHIVED_STATUSES, query.sort, query.page, query.page_size)
+        items, total = await item_dao.list_page(session, query)
+        handled = await feedback_dao.list_item_ids_with_feedback(session, [item.id for item in items])
+        views = [build_view(item, now, self._tz, labels, has_feedback=item.id in handled) for item in items]
+        return _flat_page(scope, views, total, query.page, query.page_size)
+
+    async def paged(self, scope: ListScope, query: ItemQuery) -> ListPage:
+        """不分组、分页的列表页：``ITEMS``（全部事务）或 ``ARCHIVE``（已忽略与已过期）。
+
+        Raises:
+            DAOError: 查询失败。
+        """
+        now = now_millis()
+        async with self._session_factory() as session:
+            labels = await group_dao.get_group_labels(session)
+            return await self._load_paged(session, now, labels, scope, query)
+
+    async def paged_with_snapshot(self, scope: ListScope, query: ItemQuery) -> tuple[ListPage, BoardSnapshot]:
+        """``paged`` 加上聚焦板式右栏要用的快照，两者共用一次会话和一次群标签读取。
+
+        Raises:
+            DAOError: 查询失败。
+        """
+        now = now_millis()
+        async with self._session_factory() as session:
+            labels = await group_dao.get_group_labels(session)
+            listing = await self._load_paged(session, now, labels, scope, query)
+            snapshot = await self._load_snapshot(session, now, labels, ACTIVE_STATUSES, None)
+        return listing, snapshot
+
+    async def search(self, keyword: str, page: int, page_size: int) -> ListPage:
+        """按标题或摘要搜索事务；关键词为空时返回空结果。"""
+        keyword = keyword.strip()
+        if not keyword:
+            return _flat_page(ListScope.ITEMS, [], 0, 1, page_size)
+        now = now_millis()
+        async with self._session_factory() as session:
+            items, total = await item_dao.search_page(session, keyword, page, page_size)
+            labels = await group_dao.get_group_labels(session)
+            handled = await feedback_dao.list_item_ids_with_feedback(session, [item.id for item in items])
+        views = [build_view(item, now, self._tz, labels, has_feedback=item.id in handled) for item in items]
+        return _flat_page(ListScope.ITEMS, views, total, page, page_size)
 
     async def item_detail(self, item_id: int) -> ItemDetail:
         """事务详情。
@@ -65,6 +379,7 @@ class DashboardService:
         Raises:
             ItemNotFoundError: 事务不存在。
         """
+        now = now_millis()
         async with self._session_factory() as session:
             item = await item_dao.get_item_with_sources(session, item_id)
             if item is None:
@@ -72,12 +387,35 @@ class DashboardService:
             feedbacks = await feedback_dao.list_for_item(session, item_id)
             notifications = await notification_dao.list_for_item(session, item_id)
             group_names = await group_dao.get_group_names(session)
-        return ItemDetail(item, feedbacks, notifications, group_names)
+            labels = await group_dao.get_group_labels(session)
+        is_overdue = _is_overdue(item, has_feedback=bool(feedbacks), now=now)
+        view = build_view(item, now, self._tz, labels, is_overdue=is_overdue, has_feedback=bool(feedbacks))
+        return ItemDetail(item, feedbacks, notifications, group_names, view, detail_week(view, now, self._tz))
 
-    async def list_groups(self) -> list[GroupInfo]:
-        """列出全部群。"""
+    async def list_groups(self) -> list[GroupView]:
+        """列出全部群，带最近几天的消息量与整理出的事务数。"""
+        today = to_local(now_millis(), self._tz).date()
+        first_day = today - timedelta(days=GROUP_ACTIVITY_DAYS - 1)
+        since = from_local(local_midnight(first_day, self._tz), self._tz)
         async with self._session_factory() as session:
-            return await group_dao.list_groups(session)
+            groups = await group_dao.list_groups(session)
+            daily = await raw_message_dao.count_daily_by_group(session, since)
+            item_counts = await item_dao.count_by_group(session)
+        counts_by_group = {
+            group.group_id: tuple(daily.get(group.group_id, {}).get(day, 0) for day in range(GROUP_ACTIVITY_DAYS))
+            for group in groups
+        }
+        busiest = max((count for counts in counts_by_group.values() for count in counts), default=0)
+        return [
+            GroupView(
+                group=group,
+                daily_counts=counts_by_group[group.group_id],
+                bar_levels=tuple(_bar_level(count, busiest) for count in counts_by_group[group.group_id]),
+                message_total=sum(counts_by_group[group.group_id]),
+                item_count=item_counts.get(group.group_id, 0),
+            )
+            for group in groups
+        ]
 
     async def update_group_tier(self, group_id: int, tier: GroupTier) -> None:
         """修改群分级（配置文件中列出的群在重启后会恢复为配置值）。

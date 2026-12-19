@@ -1,5 +1,7 @@
 """feedback 表数据访问。"""
 
+from collections.abc import Sequence
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,3 +28,12 @@ async def list_for_item(session: AsyncSession, item_id: int) -> list[Feedback]:
     """某个事务的全部反馈。"""
     statement = select(Feedback).where(Feedback.item_id == item_id).order_by(Feedback.id)
     return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def list_item_ids_with_feedback(session: AsyncSession, item_ids: Sequence[int]) -> set[int]:
+    """给定事务里有过反馈的那些 id。"""
+    if not item_ids:
+        return set()
+    statement = select(Feedback.item_id).where(Feedback.item_id.in_(item_ids)).distinct()
+    return set(await session.scalars(statement))

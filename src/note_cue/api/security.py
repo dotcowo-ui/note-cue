@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 from fastapi import Request
 
+from note_cue.api.deps import get_context
 from note_cue.consts.web_consts import (
     CSRF_TOKEN_BYTES,
     LOGIN_LOCK_SECONDS,
@@ -14,6 +15,7 @@ from note_cue.consts.web_consts import (
     LOGIN_TRACKED_CLIENTS_LIMIT,
     SESSION_CSRF_KEY,
     SESSION_USER_KEY,
+    SESSION_VERSION_KEY,
 )
 
 
@@ -52,16 +54,46 @@ def verify_csrf(request: Request, submitted: str) -> None:
         raise CsrfError("invalid csrf token")
 
 
-def require_login(request: Request) -> None:
-    """FastAPI 依赖：未登录时抛出 ``LoginRequiredError``，由异常处理器重定向到登录页。"""
+async def is_session_valid(request: Request) -> bool:
+    """会话是否处于有效的登录态：带登录标记，且会话版本号与库里的当前值一致。
+
+    只做判断，不改会话；吊销后的清理由 ``require_login`` 负责。
+
+    Raises:
+        DAOError: 读取会话版本号失败。
+    """
     if request.session.get(SESSION_USER_KEY) is not True:
+        return False
+    current = await get_context(request).app_settings.get_session_version()
+    return request.session.get(SESSION_VERSION_KEY) == current
+
+
+async def require_login(request: Request) -> None:
+    """FastAPI 依赖：未登录或会话已被吊销时抛出 ``LoginRequiredError``，由异常处理器重定向到登录页。
+
+    会话里的版本号与库里的当前值不一致（之后登出过），或是升级前签发、没有版本号的 Cookie，
+    都清空会话后按未登录处理。
+
+    Raises:
+        LoginRequiredError: 未登录或会话已失效。
+        DAOError: 读取会话版本号失败。
+    """
+    if request.session.get(SESSION_USER_KEY) is not True:
+        raise LoginRequiredError()
+    if not await is_session_valid(request):
+        request.session.clear()
         raise LoginRequiredError()
 
 
-def start_session(request: Request) -> None:
-    """登录成功：清空旧会话后写入登录标记并更换 CSRF token，防止会话固定。"""
+def start_session(request: Request, version: int) -> None:
+    """登录成功：清空旧会话后写入登录标记、会话版本号，并更换 CSRF token，防止会话固定。
+
+    Args:
+        version: 当前会话版本号，登出时递增使本会话失效。
+    """
     request.session.clear()
     request.session[SESSION_USER_KEY] = True
+    request.session[SESSION_VERSION_KEY] = version
     request.session[SESSION_CSRF_KEY] = secrets.token_urlsafe(CSRF_TOKEN_BYTES)
 
 

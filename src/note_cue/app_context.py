@@ -11,11 +11,12 @@ from note_cue.config import Settings
 from note_cue.config_loader import load_groups, load_profile
 from note_cue.consts.time_consts import MILLIS_PER_SECOND
 from note_cue.dao.database import SessionFactory, create_engine, create_session_factory
-from note_cue.manager.llbot_client import LlbotClient
+from note_cue.manager.llbot_client import LlbotClient, WebuiPasswordFile
 from note_cue.manager.llm_client import JsonCompleter, ReloadingLlmClient
 from note_cue.manager.notifier import BarkNotifier, EmailNotifier, Notifier, QQPrivateNotifier
 from note_cue.manager.secret_box import SecretBox
 from note_cue.service.calendar_service import CalendarService
+from note_cue.service.calendar_view_service import CalendarViewService
 from note_cue.service.classify_service import ClassifyService
 from note_cue.service.dashboard_service import DashboardService
 from note_cue.service.feedback_service import FeedbackService
@@ -24,7 +25,9 @@ from note_cue.service.item_service import ItemService
 from note_cue.service.mail_template_service import MailTemplateService
 from note_cue.service.notify_service import NotifyService
 from note_cue.service.pipeline import Pipeline
+from note_cue.service.qq_device_service import QqDeviceService
 from note_cue.service.qq_login_service import QqLoginService
+from note_cue.service.qq_password_login_service import QqPasswordLoginService
 from note_cue.service.settings_service import SettingsService
 from note_cue.service.sync_service import SyncService
 
@@ -50,11 +53,14 @@ class AppContext:
     items: ItemService
     notify: NotifyService
     calendar: CalendarService
+    calendar_view: CalendarViewService
     feedback: FeedbackService
     dashboard: DashboardService
     app_settings: SettingsService
     pipeline: Pipeline
     qq_login: QqLoginService
+    qq_device: QqDeviceService
+    qq_password_login: QqPasswordLoginService
     closers: list[Closer] = field(default_factory=list)
 
     async def close(self) -> None:
@@ -105,6 +111,7 @@ def build_context(
 
     window_millis = settings.aggregate_window_seconds * MILLIS_PER_SECOND
     ingest = IngestService(session_factory, profile, groups_config, window_millis)
+    closers.append(ingest.close)
     sync = SyncService(ingest)
     app_settings = SettingsService(session_factory, settings, SecretBox(settings.session_secret.get_secret_value()))
     if completer is None:
@@ -118,11 +125,17 @@ def build_context(
         session_factory, completer, profile, settings.llm_daily_budget_usd, tz, app_settings.get_daily_budget
     )
     llbot = LlbotClient(
-        settings.llbot_webui_url, settings.llbot_instance, app_settings.get_llbot_password, llbot_http_client
+        settings.llbot_webui_url,
+        settings.llbot_instance,
+        app_settings,
+        WebuiPasswordFile(settings.llbot_webui_password_file),
+        llbot_http_client,
     )
     closers.append(llbot.close)
     items = ItemService(session_factory, tz)
-    notify = NotifyService(session_factory, notifiers, tz, MailTemplateService(app_settings.get_mail_template))
+    notify = NotifyService(
+        session_factory, notifiers, tz, MailTemplateService(app_settings.get_mail_template), settings.app_env
+    )
     pipeline = Pipeline(session_factory, classify, items, notify, window_millis)
     return AppContext(
         settings=settings,
@@ -134,10 +147,13 @@ def build_context(
         items=items,
         notify=notify,
         calendar=CalendarService(session_factory, tz),
+        calendar_view=CalendarViewService(session_factory, tz),
         feedback=FeedbackService(session_factory, tz),
         dashboard=DashboardService(session_factory, tz),
         app_settings=app_settings,
         pipeline=pipeline,
         qq_login=QqLoginService(llbot),
+        qq_device=QqDeviceService(llbot),
+        qq_password_login=QqPasswordLoginService(llbot),
         closers=closers,
     )
