@@ -295,3 +295,14 @@ SESSION_VERSION_KEY = "session_version"
 """会话里记录登录时的会话版本号；与库里的当前值不一致（登出过）即视为失效。"""
 CALENDAR_MAX_FAILURES = 10
 """同一来源猜错日历 token 的次数上限，达到后锁定 ``LOGIN_LOCK_SECONDS``。"""
+
+# ---------- 反向代理后的客户端标识 ----------
+UNKNOWN_CLIENT = "unknown"
+"""拿不到 socket 对端地址时（测试客户端、Unix socket）频控使用的统一来源标识。"""
+MAX_CLIENT_IP_HEADER_LENGTH = 64
+"""客户端 IP 请求头取值的长度上限。最长的合法文本 IPv6（带 IPv4 尾段）是 45 个字符，留出余量；超出直接视为非法。"""
+IPV6_CLIENT_PREFIX_LENGTH = 64
+"""IPv6 客户端按 /64 归并计数：运营商通常给一个用户分配整段 /64（甚至更大），用户能在段内随意换地址，
+按单个地址计数等于没有频控。代价是同一 /64 下的设备共享计数，对单用户看板可以接受。"""
+CLIENT_IP_HEADER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9-]{0,64}$")
+"""客户端 IP 请求头名的合法格式：HTTP 头名 token 的保守子集，留空表示不读取任何请求头。"""
