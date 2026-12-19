@@ -1,0 +1,13 @@
+# 服务器部署用的 compose 覆盖文件：与仓库根目录的 compose.yaml 一起使用。
+#   docker compose -f compose.yaml -f deploy/compose.deploy.yaml --profile llbot up -d --no-build
+#
+# 服务器访问不了 Docker Hub，镜像由 GitHub Actions 构建 / 拉取后经 SSH 传过来（docker save | docker load）。
+# docker load 不保留仓库摘要，所以这里改用标签引用，并禁止拉取，缺镜像时直接报错而不是去外网拉。
+services:
+  llbot:
+    image: linyuchen/llbot:9.0.13
+    pull_policy: never
+
+  app:
+    image: note-cue:${NOTE_CUE_TAG:-latest}
+    pull_policy: never

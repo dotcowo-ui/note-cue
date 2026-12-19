@@ -1,13 +1,19 @@
 """原始事件录制：按天追加写入 JSON Lines 文件。"""
 
 import json
+import os
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from note_cue.consts.time_consts import MILLIS_PER_SECOND
+
 RECORD_FILE_DATE_FORMAT = "%Y%m%d"
 RECORD_FILE_SUFFIX = ".jsonl"
+RECORD_FILE_MODE = 0o600
+"""录制文件含消息原文与 QQ 号，只允许属主读写。"""
+RECORD_FILE_OPEN_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND
 
 
 class RecordStore:
@@ -34,10 +40,13 @@ class RecordStore:
             OSError: 目录创建或文件写入失败。
         """
         self._record_dir.mkdir(parents=True, exist_ok=True)
-        now_millis = int(time.time() * 1000)
-        day = datetime.fromtimestamp(now_millis / 1000).strftime(RECORD_FILE_DATE_FORMAT)
+        now_millis = int(time.time() * MILLIS_PER_SECOND)
+        day = datetime.fromtimestamp(now_millis / MILLIS_PER_SECOND).strftime(RECORD_FILE_DATE_FORMAT)
         path = self._record_dir / f"{kind}-{day}{RECORD_FILE_SUFFIX}"
         line = json.dumps({"received_at": now_millis, "payload": payload}, ensure_ascii=False)
-        with path.open("a", encoding="utf-8") as f:
+        # 新文件按 0600 创建；以前按 umask 建的旧文件也顺手收紧
+        fd = os.open(path, RECORD_FILE_OPEN_FLAGS, RECORD_FILE_MODE)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), RECORD_FILE_MODE)
             f.write(line + "\n")
         return path

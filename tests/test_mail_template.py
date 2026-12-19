@@ -87,7 +87,10 @@ async def test_custom_template_is_used() -> None:
     async def custom() -> str:
         return "<p>{{ heading }}：{% for item in items %}{{ item.title }}{% endfor %}</p>"
 
-    assert await MailTemplateService(custom).render(sample_context(TZ)) == "<p>新通知：商校访谈分组</p>"
+    html = await MailTemplateService(custom).render(sample_context(TZ))
+    # 没引用 env_banner 的自定义模板，前面会自动补上环境色条
+    assert html.startswith("<table") and "DEV · 开发环境" in html
+    assert html.endswith("<p>新通知：商校访谈分组</p>")
 
 
 def test_email_has_text_and_html_parts() -> None:

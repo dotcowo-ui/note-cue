@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
@@ -14,6 +15,7 @@ from note_cue.clock import day_key, now_millis, to_local
 from note_cue.consts.item_consts import ItemCategory
 from note_cue.consts.llm_consts import (
     FEW_SHOT_LIMIT,
+    FEW_SHOT_TEXT_MAX_LENGTH,
     MAX_CLASSIFY_ATTEMPTS,
     MICRO_USD_PER_USD,
     PRICE_INPUT_CACHE_HIT_USD,
@@ -90,14 +92,21 @@ json 输出示例：
 {few_shots}"""
 
 FEW_SHOT_HEADER = "\n以下是用户过去纠正过的判断，请参考：\n"
+_WHITESPACE_PATTERN = re.compile(r"\s+")
 
 
 @dataclass(frozen=True, slots=True)
 class ClassifyOutcome:
-    """判断结果；``judgement`` 为 None 时 ``failure_reason`` 说明原因，调用方应降级为待人工确认。"""
+    """判断结果；``judgement`` 为 None 时 ``failure_reason`` 说明原因，调用方应降级为待人工确认。
+
+    Attributes:
+        is_transient: 失败原因是模型请求失败（网络、限流、超时），过一会儿重试可能成功；
+            调用方可以先不降级，留到后面几轮再判断。
+    """
 
     judgement: LlmJudgement | None
     failure_reason: str = ""
+    is_transient: bool = False
 
 
 def estimate_cost_micro_usd(completion: LlmCompletion) -> int:
@@ -130,8 +139,17 @@ def render_few_shots(feedbacks: list[Feedback]) -> str:
         return ""
     lines = [FEW_SHOT_HEADER]
     for feedback in feedbacks:
-        lines.append(f"消息：{feedback.source_text}\n正确输出：{json.dumps(feedback.expected, ensure_ascii=False)}\n")
+        text = json.dumps(few_shot_text(feedback.source_text), ensure_ascii=False)
+        lines.append(f"消息：{text}\n正确输出：{json.dumps(feedback.expected, ensure_ascii=False)}\n")
     return "".join(lines)
+
+
+def few_shot_text(source_text: str) -> str:
+    """few-shot 里的群消息原文：空白（含换行）压成一个空格，截到 ``FEW_SHOT_TEXT_MAX_LENGTH`` 字。
+
+    原文是群成员写的，再经 ``json.dumps`` 编码成一行字符串，无法在 system prompt 里另起一行伪造样例或规则。
+    """
+    return _WHITESPACE_PATTERN.sub(" ", source_text).strip()[:FEW_SHOT_TEXT_MAX_LENGTH]
 
 
 def build_system_prompt(profile: ProfileConfig, feedbacks: list[Feedback]) -> str:
@@ -220,6 +238,9 @@ class ClassifyService:
     async def classify(self, candidate: Candidate) -> ClassifyOutcome:
         """判断一个候选。不抛出模型相关异常，失败时返回带原因的降级结果。
 
+        模型返回空白或非法 JSON 时当场重试，最多 ``MAX_CLASSIFY_ATTEMPTS`` 次；
+        请求失败（SDK 自己的重试也用完了）立即返回 ``is_transient=True`` 的结果，由调用方决定稍后重试还是降级。
+
         Raises:
             DAOError: 读取反馈或记录用量失败。
         """
@@ -234,7 +255,6 @@ class ClassifyService:
 
         system_prompt = build_system_prompt(self._profile, feedbacks)
         user_prompt = build_user_prompt(candidate, now, self._tz)
-        failure = FAILURE_INVALID_OUTPUT
         for attempt in range(1, MAX_CLASSIFY_ATTEMPTS + 1):
             try:
                 completion = await self._completer.complete_json(system_prompt, user_prompt)
@@ -242,16 +262,14 @@ class ClassifyService:
                 logger.warning("llm api key is not configured, item saved without judgement")
                 return ClassifyOutcome(None, FAILURE_NOT_CONFIGURED)
             except LlmError as e:
-                logger.warning("llm call failed, attempt=%d/%d: %s", attempt, MAX_CLASSIFY_ATTEMPTS, e)
-                failure = FAILURE_REQUEST
-                continue
+                logger.warning("llm call failed, will retry in a later round: %s", e)
+                return ClassifyOutcome(None, FAILURE_REQUEST, is_transient=True)
             judgement = parse_judgement(completion.content)
             await self._record_usage(completion, today, is_success=judgement is not None)
             if judgement is not None:
                 return ClassifyOutcome(judgement)
             logger.warning("llm returned invalid json, attempt=%d/%d", attempt, MAX_CLASSIFY_ATTEMPTS)
-            failure = FAILURE_INVALID_OUTPUT
-        return ClassifyOutcome(None, failure)
+        return ClassifyOutcome(None, FAILURE_INVALID_OUTPUT)
 
     async def check_connection(self) -> LlmCheckResult:
         """用一个极短的请求测试模型是否可用，并记录用量。不抛出模型相关异常。

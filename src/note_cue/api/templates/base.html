@@ -1,7 +1,15 @@
 {% from "_icons.html" import icon %}
-{% set is_logged_in = request.session.get('logged_in') %}
+{# 登录态由 render_page 按会话版本校验后给出；不经 render_page 的错误页退回只看登录标记。 #}
+{% set is_logged_in = is_session_valid if is_session_valid is defined else request.session.get('logged_in') %}
+{# 外壳要用的数据由 render_page 注入；错误页等少数情况下没有，这里兜底。 #}
+{% set layout = ui.layout if ui is defined else 'focus' %}
+{% set counts = nav_counts if nav_counts is defined else none %}
+{% set DENSITY_CHOICES = [('compact', '紧', '紧凑'), ('comfortable', '中', '适中'), ('spacious', '宽', '宽敞')] %}
+{% macro nav_link(key, href, icon_name, text, count=none) -%}
+<a class="nav-item" href="{{ href }}" {% if nav == key %}aria-current="page"{% endif %}>{{ icon(icon_name) }}<span class="nav-text">{{ text }}</span>{% if count %}<span class="nav-count numeric">{{ count }}</span>{% endif %}</a>
+{%- endmacro %}
 <!DOCTYPE html>
-<html lang="zh-CN" data-accent="blue">
+<html lang="zh-CN" data-accent="blue" data-layout="{{ layout }}" data-density="comfortable">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,8 +17,12 @@
   <script src="/static/theme-init.js"></script>
   <link rel="stylesheet" href="/static/protokit/tokens.css">
   <link rel="stylesheet" href="/static/protokit/components.css">
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/css/app-tokens.css">
+  <link rel="stylesheet" href="/static/css/shell.css">
+  <link rel="stylesheet" href="/static/css/components.css">
+  {% block styles %}{% endblock %}
   <script src="/static/app.js" defer></script>
+  {% block scripts %}{% endblock %}
 </head>
 <body>
   <div class="top-progress" aria-hidden="true"><div class="top-progress-bar"></div></div>
@@ -18,40 +30,43 @@
     {% if is_logged_in %}
     <aside class="sidebar">
       <a class="brand" href="/"><span class="brand-mark">N</span><span class="brand-name">note-cue</span></a>
-      <nav class="nav" aria-label="主导航">
-        <a class="nav-item" href="/" {% if nav == 'items' %}aria-current="page"{% endif %}>{{ icon('inbox') }} 事务</a>
-        <a class="nav-item" href="/groups" {% if nav == 'groups' %}aria-current="page"{% endif %}>{{ icon('users') }} 群分级</a>
-        <a class="nav-item" href="/qq" {% if nav == 'qq' %}aria-current="page"{% endif %}>{{ icon('qr') }} QQ 接入</a>
-        <a class="nav-item" href="/settings" {% if nav == 'settings' %}aria-current="page"{% endif %}>{{ icon('settings') }} 设置</a>
+      <form class="sidebar-search" method="get" action="/search" role="search">
+        {{ icon('search') }}
+        <label class="visually-hidden" for="global-search">搜索事务</label>
+        <input id="global-search" type="search" name="q" maxlength="{{ form_limits.search }}" placeholder="搜索…" value="{{ keyword if keyword is defined else '' }}" autocomplete="off">
+        <kbd class="kbd" aria-hidden="true">⌘K</kbd>
+      </form>
+      <nav class="nav" aria-label="事务">
+        {{ nav_link('today', '/today', 'sun', '今天', counts.today if counts else none) }}
+        {{ nav_link('inbox', '/inbox', 'inbox', '收件箱', counts.inbox if counts else none) }}
+        {{ nav_link('calendar', '/calendar', 'calendar', '日历') }}
+        {{ nav_link('items', '/items', 'layers', '全部事务') }}
+        {{ nav_link('archive', '/archive', 'archive', '已归档') }}
+      </nav>
+      <hr class="pk-separator">
+      <nav class="nav" aria-label="管理">
+        {{ nav_link('groups', '/groups', 'users', '群分级') }}
+        {{ nav_link('qq', '/qq', 'qr', 'QQ 接入') }}
+        {{ nav_link('settings', '/settings', 'settings', '设置') }}
       </nav>
       <div class="sidebar-foot">
-        <hr class="pk-separator">
-        <p class="sidebar-note">只读监听，数据仅存本机。</p>
-        <form method="post" action="/logout">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-          <button type="submit" class="nav-item">{{ icon('log-out') }} 退出</button>
-        </form>
+        <a class="status" href="/qq"><span class="status-dot" data-state="{{ 'on' if onebot_connected else 'off' }}"></span>{{ 'QQ 已连接' if onebot_connected else 'QQ 未连接' }}</a>
+        <div class="sidebar-actions">
+          <div class="density-switch" role="group" aria-label="排列密度">
+            {% for value, short, text in DENSITY_CHOICES %}<button type="button" data-density-choice="{{ value }}" aria-pressed="false" aria-label="排列密度：{{ text }}" title="排列密度：{{ text }}">{{ short }}</button>{% endfor %}
+          </div>
+          <button type="button" class="icon-btn" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
+            {{ icon('moon', 'theme-icon-dark') }}{{ icon('sun', 'theme-icon-light') }}
+          </button>
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <button type="submit" class="icon-btn" aria-label="退出登录" title="退出登录">{{ icon('log-out') }}</button>
+          </form>
+        </div>
       </div>
     </aside>
     {% endif %}
-    <div class="main">
-      {% if is_logged_in %}
-      <header class="topbar">
-        <div class="topbar-title">{% block heading %}note-cue{% endblock %}</div>
-        <div class="spacer"></div>
-        <span class="status"><span class="status-dot" data-state="{{ 'on' if onebot_connected else 'off' }}"></span>{{ 'QQ 已连接' if onebot_connected else 'QQ 未连接' }}</span>
-        <div class="accent-picker" role="radiogroup" aria-label="强调色">
-          {% for accent in ['neutral', 'blue', 'violet', 'cyan', 'green', 'amber', 'orange', 'rose'] %}
-          <button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent-value="{{ accent }}" title="{{ accent }}"></button>
-          {% endfor %}
-        </div>
-        <button type="button" class="pk-btn" data-variant="outline" data-size="icon" id="theme-toggle" aria-label="切换明暗主题">
-          {{ icon('moon', 'theme-icon-dark') }}{{ icon('sun', 'theme-icon-light') }}
-        </button>
-      </header>
-      {% endif %}
-      <main class="content">{% block content %}{% endblock %}</main>
-    </div>
+    <main class="content{% block content_class %}{% endblock %}" id="main">{% block content %}{% endblock %}</main>
   </div>
 </body>
 </html>

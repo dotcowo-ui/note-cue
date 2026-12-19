@@ -1,5 +1,6 @@
 """Web 看板相关常量。"""
 
+import re
 from enum import StrEnum
 
 
@@ -11,13 +12,111 @@ class ItemSortField(StrEnum):
     DEADLINE = "deadline"
 
 
+class InboxSortField(StrEnum):
+    """收件箱允许的排序方式（白名单）。默认按时间紧迫度分组；其余两种不再分组，平铺排序（与 ``/items`` 一致）。"""
+
+    URGENCY = "urgency"
+    """时间紧迫度：按 已逾期 / 今天 / 明天 / 本周 / 之后 / 无日期 分组，组内按时间先后。"""
+    DEADLINE = "deadline"
+    """截止时间早的在前，没有截止时间的最后。"""
+    CREATED = "created"
+    """新建的在前。"""
+
+
 class NavKey(StrEnum):
     """侧边栏导航项，用于高亮当前页面。"""
 
+    TODAY = "today"
+    INBOX = "inbox"
+    CALENDAR = "calendar"
     ITEMS = "items"
+    ARCHIVE = "archive"
     GROUPS = "groups"
     SETTINGS = "settings"
     QQ = "qq"
+
+
+class UiLayout(StrEnum):
+    """列表页板式，在「设置 › 外观」切换。"""
+
+    FOCUS = "focus"
+    """聚焦：按时间分组的单列日程，右侧是倒计时与月历。"""
+    TRIAGE = "triage"
+    """分诊：三栏高密度，右栏直接展开详情，支持键盘操作。"""
+
+
+class HomePage(StrEnum):
+    """登录后与访问 ``/`` 时进入的页面。"""
+
+    TODAY = "today"
+    INBOX = "inbox"
+    CALENDAR = "calendar"
+
+
+class ListScope(StrEnum):
+    """四个事务列表页。两种板式共用同一份数据。"""
+
+    TODAY = "today"
+    """全部活跃事务，按时间分组。"""
+    INBOX = "inbox"
+    """只看待确认，按时间分组。"""
+    ITEMS = "items"
+    """全部事务，可按状态筛选、排序、分页。"""
+    ARCHIVE = "archive"
+    """已忽略与已过期，分页。"""
+
+
+class AgendaBucket(StrEnum):
+    """按时间分组的桶，顺序即页面上的展示顺序。"""
+
+    OVERDUE = "overdue"
+    TODAY = "today"
+    TOMORROW = "tomorrow"
+    THIS_WEEK = "this_week"
+    LATER = "later"
+    UNDATED = "undated"
+
+
+class TimeTone(StrEnum):
+    """相对时间胶囊的语气，对应不同配色。"""
+
+    DANGER = "danger"
+    """已逾期。"""
+    ACCENT = "accent"
+    """今天、明天。"""
+    INFO = "info"
+    """更远的将来。"""
+    MUTED = "muted"
+    """没有时间。"""
+
+
+class CalendarView(StrEnum):
+    """日历页的视图。"""
+
+    WEEK = "week"
+    AGENDA = "agenda"
+
+
+class ReturnTo(StrEnum):
+    """反馈提交后回到哪里（白名单，不接受任意地址，防开放重定向）。"""
+
+    DETAIL = "detail"
+    TODAY = "today"
+    INBOX = "inbox"
+    ITEMS = "items"
+    ARCHIVE = "archive"
+    CALENDAR = "calendar"
+    SEARCH = "search"
+    """只用作详情页的来源（返回链接回到搜索页）；列表行的反馈仍回到全部事务。"""
+
+
+class SettingsTab(StrEnum):
+    """设置页的标签。"""
+
+    APPEARANCE = "appearance"
+    LLM = "llm"
+    MAIL = "mail"
+    BARK = "bark"
 
 
 class SettingsNotice(StrEnum):
@@ -44,6 +143,8 @@ class QqNotice(StrEnum):
 
     TOKEN_SUBMITTED = "token_submitted"
     PASSWORD_SAVED = "password_saved"
+    PASSWORD_CLEARED = "password_cleared"
+    CONFIRM_REQUIRED = "confirm_required"
     QRCODE_REFRESHED = "qrcode_refreshed"
     QUICK_LOGIN_STARTED = "quick_login_started"
     LOGGED_OUT = "logged_out"
@@ -55,6 +156,77 @@ DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
 MAX_PAGE_NUMBER = 10_000
 MAX_PASSWORD_LENGTH = 256
+MAX_CSRF_FIELD_LENGTH = 256
+"""CSRF 表单字段的长度上限；token 由 ``CSRF_TOKEN_BYTES`` 字节编码而来，远短于此，超长直接拒绝。"""
+MAX_FEEDBACK_FIELD_LENGTH = 256
+"""反馈表单里纠正字段进入 ``CorrectionForm`` 细校验之前的粗上限（各字段的精确上限见 ``api/forms.py``）。"""
+
+DEFAULT_UI_LAYOUT = UiLayout.FOCUS
+DEFAULT_HOME_PAGE = HomePage.TODAY
+HOME_PATHS: dict[HomePage, str] = {
+    HomePage.TODAY: "/today",
+    HomePage.INBOX: "/inbox",
+    HomePage.CALENDAR: "/calendar",
+}
+LIST_PATHS: dict[ListScope, str] = {
+    ListScope.TODAY: "/today",
+    ListScope.INBOX: "/inbox",
+    ListScope.ITEMS: "/items",
+    ListScope.ARCHIVE: "/archive",
+}
+RETURN_PATHS: dict[ReturnTo, str] = {
+    ReturnTo.TODAY: "/today",
+    ReturnTo.INBOX: "/inbox",
+    ReturnTo.ITEMS: "/items",
+    ReturnTo.ARCHIVE: "/archive",
+    ReturnTo.CALENDAR: "/calendar",
+    ReturnTo.SEARCH: "/search",
+}
+"""``ReturnTo.DETAIL`` 不在表里：它回到该事务自己的详情页。"""
+RETURN_QUERY_KEYS: dict[ReturnTo, tuple[str, ...]] = {
+    ReturnTo.ITEMS: ("status", "sort", "page"),
+    ReturnTo.ARCHIVE: ("page",),
+    ReturnTo.INBOX: ("urgency", "sort"),
+}
+"""反馈后回到列表页时可以带回去的查询参数（白名单）。表单字段名为 ``return_`` 加参数名，服务端校验后重新拼接。"""
+RETURN_ITEM_TARGETS: frozenset[ReturnTo] = frozenset({ReturnTo.TODAY, ReturnTo.INBOX, ReturnTo.ITEMS, ReturnTo.ARCHIVE})
+"""可以带回分诊板式选中项（``item`` 参数）的去向。"""
+RETURN_ITEM_KEY = "item"
+RETURN_SORT_FIELDS: dict[ReturnTo, type[StrEnum]] = {
+    ReturnTo.ITEMS: ItemSortField,
+    ReturnTo.INBOX: InboxSortField,
+}
+"""回到列表页时 ``return_sort`` 按去向各自的排序白名单校验：两页的排序取值不通用。"""
+MAX_SORT_FIELD_LENGTH = 16
+"""``return_sort`` 表单字段进入白名单校验前的粗上限。"""
+DETAIL_ORIGIN_PARAM = "from"
+"""详情页地址里标明来源列表的查询参数，取值为 ``ReturnTo``（``DETAIL`` 除外），决定返回链接去哪。"""
+MAX_DETAIL_ORIGIN_LENGTH = 16
+"""``from`` 参数的粗上限，超长按没有来源处理。"""
+RAIL_MONTH_PARAM = "month"
+"""聚焦板式右栏月历显示哪个月的查询参数，写法 ``YYYY-MM``。"""
+RAIL_MONTH_PATTERN = re.compile(r"([0-9]{4})-([0-9]{2})")
+"""``month`` 参数的写法；年份范围与日历页一致（``MIN_CALENDAR_YEAR``–``MAX_CALENDAR_YEAR``），月份 1–12。"""
+RAIL_MONTH_LENGTH = len("2026-12")
+
+MAX_AGENDA_ITEMS = 500
+"""「今天」「收件箱」一次最多载入的活跃事务数；个人使用远到不了这个量，只是防止无界查询。"""
+OVERDUE_LOOKBACK_DAYS = 7
+"""「已逾期」分组只看最近这些天内过期、且没有任何反馈的事务。"""
+MAX_OVERDUE_ITEMS = 50
+UPCOMING_TIMELINE_DAYS = 14
+"""右栏「未来 N 天」时间轴的天数。"""
+DAYS_PER_WEEK = 7
+CALENDAR_HEATMAP_WEEKS = 4
+"""日历页底部热力条覆盖的周数。"""
+MAX_CALENDAR_ITEMS = 500
+MAX_SEARCH_LENGTH = 60
+"""搜索词长度上限，与事务标题长度上限一致。"""
+GROUP_ACTIVITY_DAYS = 7
+"""群分级页「近 N 天消息」柱状图的天数。"""
+ACTIVITY_BAR_LEVELS = 10
+"""迷你柱状图的高度档位数。页面不能写内联样式，高度只能落在预定义的 CSS class 上。"""
+ISO_DATE_LENGTH = len("2026-12-31")
 
 SESSION_COOKIE_NAME = "note_cue_session"
 SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600
@@ -94,3 +266,32 @@ SECURITY_HEADERS = {
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     ),
 }
+
+# ---------- 安全加固（W3）：只追加，不改上面的常量 ----------
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+"""请求体总大小上限（字节），超出返回 413。
+
+最大的合法表单是邮件模板：最长 65536 个字符，全是 4 字节 UTF-8 字符且全部被百分号编码时约 768 KB，
+再加上 CSRF 等字段，1 MB 留足余量。"""
+PERMISSIONS_POLICY_HEADER = "Permissions-Policy"
+PERMISSIONS_POLICY = (
+    "accelerometer=(), autoplay=(), camera=(), display-capture=(), encrypted-media=(), fullscreen=(), "
+    "geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), "
+    "picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), usb=(), xr-spatial-tracking=()"
+)
+"""看板用不到这些浏览器能力，一律关闭。"""
+CACHE_CONTROL_HEADER = "Cache-Control"
+HTML_CACHE_CONTROL = "no-store"
+"""HTML 页面含登录后的数据，不让浏览器或中间缓存保存。"""
+HTML_MEDIA_TYPE = "text/html"
+HSTS_HEADER = "Strict-Transport-Security"
+HSTS_VALUE = "max-age=31536000"
+"""只在 ``WEB_HTTPS_ONLY`` 开启时下发；不带 includeSubDomains，避免影响同域名下的其他服务。"""
+STATIC_CACHE_CONTROL = "public, max-age=600"
+"""静态资源缓存 10 分钟，过期后靠 ETag 条件请求重验证；文件名不带哈希，所以不能设太长。"""
+GZIP_MINIMUM_BYTES = 500
+"""小于这个大小的响应不压缩。"""
+SESSION_VERSION_KEY = "session_version"
+"""会话里记录登录时的会话版本号；与库里的当前值不一致（登出过）即视为失效。"""
+CALENDAR_MAX_FAILURES = 10
+"""同一来源猜错日历 token 的次数上限，达到后锁定 ``LOGIN_LOCK_SECONDS``。"""

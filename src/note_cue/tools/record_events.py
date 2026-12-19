@@ -11,7 +11,7 @@ from typing import Any
 from note_cue.config import Settings
 from note_cue.consts.message_consts import AT_ALL_QQ, SegmentType
 from note_cue.consts.onebot_consts import META_EVENT_HEARTBEAT, ActionName, PostType
-from note_cue.manager.onebot_client import OneBotClient
+from note_cue.manager.onebot_client import OneBotClient, loggable_url
 from note_cue.service.message_parser import segment_list
 from note_cue.service.record_store import RecordStore
 from note_cue.service.sanitizer import mask_id
@@ -67,7 +67,7 @@ async def main() -> None:
         path = store.append(EVENTS_KIND, event)
         logger.info("%s -> %s", summarize_event(event), path.name)
 
-    logger.info("recording to %s, url=%s", settings.record_dir, settings.onebot_ws_url)
+    logger.info("recording to %s, url=%s", settings.record_dir, loggable_url(settings.onebot_ws_url))
     await client.run(on_event, on_connected)
 
 

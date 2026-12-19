@@ -1,11 +1,13 @@
+{# 错误页。变量：message。 #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}出错了 · note-cue{% endblock %}
-{% block heading %}出错了{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css">{% endblock %}
 {% block content %}
-<div class="pk-alert" data-variant="destructive" role="alert">
-  {{ icon('alert') }}
-  <div class="pk-alert-title">{{ message }}</div>
-  <div class="pk-alert-description"><a class="link" href="/">返回事务列表</a></div>
-</div>
+<section class="error-panel" role="alert">
+  <span class="error-icon">{{ icon('alert') }}</span>
+  <h1 class="auth-title">出错了</h1>
+  <p class="error-message">{{ message }}</p>
+  <a class="pk-btn" data-variant="outline" href="/">{{ icon('arrow-left') }} 返回首页</a>
+</section>
 {% endblock %}

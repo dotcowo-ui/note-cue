@@ -1,10 +1,20 @@
 """枚举值的中文显示名，看板与邮件正文共用。"""
 
+from note_cue.consts.calendar_consts import CalendarSyncState
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.item_consts import FeedbackVerdict, ItemCategory, ItemStatus, Urgency
+from note_cue.consts.llbot_consts import AuthTokenValidation, WebuiPasswordSource
 from note_cue.consts.notify_consts import NotifyKind, NotifyResult, SmtpSecurity
 from note_cue.consts.setting_consts import SecretSource
-from note_cue.consts.web_consts import ItemSortField
+from note_cue.consts.web_consts import (
+    AgendaBucket,
+    HomePage,
+    InboxSortField,
+    ItemSortField,
+    ListScope,
+    ReturnTo,
+    UiLayout,
+)
 
 LABELS: dict[str, str] = {
     ItemStatus.PENDING: "待确认",
@@ -27,6 +37,7 @@ LABELS: dict[str, str] = {
     FeedbackVerdict.RELEVANT: "相关",
     FeedbackVerdict.IRRELEVANT: "无关",
     FeedbackVerdict.CORRECTED: "已纠正",
+    NotifyResult.PENDING: "待发送",
     NotifyResult.SENT: "成功",
     NotifyResult.FAILED: "失败",
     SecretSource.DASHBOARD: "已在看板设置",
@@ -37,6 +48,21 @@ LABELS: dict[str, str] = {
     SmtpSecurity.STARTTLS: "STARTTLS（通常 587 端口）",
     SmtpSecurity.PLAIN: "不加密（仅本机调试）",
 }
+WEBUI_PASSWORD_SOURCE_LABELS: dict[str, str] = {
+    WebuiPasswordSource.DASHBOARD: "看板填写",
+    WebuiPasswordSource.FILE: "自动读取文件",
+    WebuiPasswordSource.GENERATED: "note-cue 生成",
+    WebuiPasswordSource.UNSET: "未配置",
+}
+"""LLBot 管理口令当前使用的来源。"""
+TOKEN_VALIDATION_LABELS: dict[str, str] = {
+    AuthTokenValidation.IDLE: "未校验",
+    AuthTokenValidation.VALIDATING: "校验中",
+    AuthTokenValidation.VALID: "有效",
+    AuthTokenValidation.INVALID: "无效",
+    AuthTokenValidation.ERROR: "校验失败，LLBot 会自动重试",
+}
+"""Auth Token 校验状态单独成表：invalid、valid 等取值与其他枚举可能重名。"""
 KIND_LABELS: dict[str, str] = {
     NotifyKind.IMMEDIATE: "即时推送",
     NotifyKind.RESCHEDULED: "改期通知",
@@ -51,6 +77,54 @@ SORT_LABELS: dict[str, str] = {
     ItemSortField.DEADLINE: "截止时间",
 }
 """排序字段同理：deadline 与事务类别重名。"""
+INBOX_SORT_LABELS: dict[str, str] = {
+    InboxSortField.URGENCY: "时间紧迫度",
+    InboxSortField.DEADLINE: "截止时间",
+    InboxSortField.CREATED: "创建时间",
+}
+"""收件箱的排序方式单独成表：created 在全部事务里叫「最新」，这里叫「创建时间」。"""
+ORIGIN_LABELS: dict[str, str] = {
+    ReturnTo.TODAY: "今天",
+    ReturnTo.INBOX: "收件箱",
+    ReturnTo.ITEMS: "全部事务",
+    ReturnTo.ARCHIVE: "已归档",
+    ReturnTo.CALENDAR: "日历",
+    ReturnTo.SEARCH: "搜索",
+}
+"""详情页返回链接的文字，按来源页（``ReturnTo``）取。"""
+SYNC_LABELS: dict[str, str] = {
+    CalendarSyncState.SYNCED: "已同步到 ICS 订阅",
+    CalendarSyncState.NO_FEED: "未配置日历订阅",
+    CalendarSyncState.NO_TIME: "没有明确时间",
+    CalendarSyncState.IGNORED: "已忽略",
+    CalendarSyncState.EXPIRED: "已过期",
+    CalendarSyncState.UNCONFIRMED: "置信度未达同步门槛，确认后会同步",
+}
+"""详情页「日历」卡片的文字；取值与事务状态重名，单独成表。"""
+BUCKET_LABELS: dict[str, str] = {
+    AgendaBucket.OVERDUE: "已逾期",
+    AgendaBucket.TODAY: "今天",
+    AgendaBucket.TOMORROW: "明天",
+    AgendaBucket.THIS_WEEK: "本周",
+    AgendaBucket.LATER: "之后",
+    AgendaBucket.UNDATED: "无日期",
+}
+SCOPE_LABELS: dict[str, str] = {
+    ListScope.TODAY: "今天",
+    ListScope.INBOX: "收件箱",
+    ListScope.ITEMS: "全部事务",
+    ListScope.ARCHIVE: "已归档",
+}
+LAYOUT_LABELS: dict[str, str] = {
+    UiLayout.FOCUS: "聚焦",
+    UiLayout.TRIAGE: "分诊",
+}
+HOME_LABELS: dict[str, str] = {
+    HomePage.TODAY: "今天",
+    HomePage.INBOX: "收件箱",
+    HomePage.CALENDAR: "日历",
+}
+"""分组、列表页、板式、首页各自成表：它们的取值（today、inbox）互相重名。"""
 
 
 def label(value: str | None) -> str:
@@ -72,3 +146,45 @@ def sort_label(value: str | None) -> str:
     if value is None:
         return ""
     return SORT_LABELS.get(value, value)
+
+
+def inbox_sort_label(value: str | None) -> str:
+    """收件箱排序方式的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return INBOX_SORT_LABELS.get(value, value)
+
+
+def sync_label(value: str | None) -> str:
+    """ICS 同步情况的中文说明；未知值原样返回。"""
+    if value is None:
+        return ""
+    return SYNC_LABELS.get(value, value)
+
+
+def bucket_label(value: str | None) -> str:
+    """时间分组的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return BUCKET_LABELS.get(value, value)
+
+
+def scope_label(value: str | None) -> str:
+    """列表页的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return SCOPE_LABELS.get(value, value)
+
+
+def layout_label(value: str | None) -> str:
+    """板式的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return LAYOUT_LABELS.get(value, value)
+
+
+def home_label(value: str | None) -> str:
+    """首页选项的中文名；未知值原样返回。"""
+    if value is None:
+        return ""
+    return HOME_LABELS.get(value, value)

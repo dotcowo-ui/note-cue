@@ -14,8 +14,9 @@ from note_cue.consts.calendar_consts import (
     DEADLINE_DURATION_MINUTES,
     DEADLINE_SUMMARY_PREFIX,
     EVENT_DURATION_MINUTES,
+    CalendarSyncState,
 )
-from note_cue.consts.item_consts import CALENDAR_CONFIDENCE_THRESHOLD
+from note_cue.consts.item_consts import CALENDAR_CONFIDENCE_THRESHOLD, ItemStatus
 from note_cue.dao import item_dao
 from note_cue.dao.database import SessionFactory
 from note_cue.model.orm import NoticeItem
@@ -51,6 +52,33 @@ class CalendarService:
         """
         self._session_factory = session_factory
         self._tz = tz
+
+    async def sync_state(self, item: NoticeItem, *, is_feed_configured: bool) -> CalendarSyncState:
+        """这条事务在 ICS 订阅里的情况（详情页「日历」卡片）。
+
+        会不会导出由 ``item_dao.is_calendar_item`` 判定，与 ``build_ics`` 用同一个条件；
+        不导出时再按状态、时间给出原因，只用于展示。
+
+        Args:
+            item: 事务。
+            is_feed_configured: 是否配置了日历订阅 token；没配置时订阅地址不可用，一律不算同步。
+
+        Raises:
+            DAOError: 查询失败。
+        """
+        if not is_feed_configured:
+            return CalendarSyncState.NO_FEED
+        async with self._session_factory() as session:
+            is_exported = await item_dao.is_calendar_item(session, item.id, CALENDAR_CONFIDENCE_THRESHOLD)
+        if is_exported:
+            return CalendarSyncState.SYNCED
+        if item.start_at is None and item.deadline_at is None:
+            return CalendarSyncState.NO_TIME
+        if item.status == ItemStatus.IGNORED:
+            return CalendarSyncState.IGNORED
+        if item.status == ItemStatus.EXPIRED:
+            return CalendarSyncState.EXPIRED
+        return CalendarSyncState.UNCONFIRMED
 
     async def build_ics(self) -> bytes:
         """生成完整的 ICS 文件内容。

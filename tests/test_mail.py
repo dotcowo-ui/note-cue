@@ -15,7 +15,7 @@ from note_cue.service.notify_service import format_item_mail, mail_subject
 from note_cue.service.settings_service import SettingsService
 
 TZ = ZoneInfo("Asia/Shanghai")
-MAIL_LABELS = ["类型", "标题", "类别", "开始", "截止", "地点", "需要做", "紧急度", "状态", "置信度", "事务编号"]
+MAIL_LABELS = ["环境", "类型", "标题", "类别", "开始", "截止", "地点", "需要做", "紧急度", "状态", "置信度", "事务编号"]
 RECIPIENT = "reader@example.com"
 SENDER = "bot@example.com"
 DATA_TERMINATOR = b"\r\n.\r\n"
@@ -95,7 +95,8 @@ def test_mail_body_has_fixed_labels_and_masks_sources() -> None:
     lines = body.splitlines()
     assert [line.split(": ", 1)[0] for line in lines[: len(MAIL_LABELS)]] == MAIL_LABELS
     assert (
-        "紧急度: 摘要" in lines
+        "环境: DEV" in lines
+        and "紧急度: 摘要" in lines
         and "类型: 新通知" in lines
         and "类别: 会议" in lines
         and "置信度: 0.92" in lines
@@ -136,7 +137,7 @@ async def test_email_notifier_delivers_to_current_recipient() -> None:
     mail = message_from_bytes(data, policy=policy.default)
     assert rcpt == RECIPIENT and mail["To"] == RECIPIENT and mail["From"] == SENDER
     # 标题里的换行被压成空格，不会多出一个 Bcc 头
-    assert mail["Subject"] == "[note-cue][新通知] 班会 Bcc: evil@example.com" and mail["Bcc"] is None
+    assert mail["Subject"] == "【DEV】[note-cue][新通知] 班会 Bcc: evil@example.com" and mail["Bcc"] is None
     assert mail["X-Note-Cue-Kind"] == "immediate" and mail["X-Note-Cue-Item-Id"] == "17"
     assert "标题: 班会" in mail.get_content()
 

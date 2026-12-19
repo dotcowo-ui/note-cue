@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from note_cue.clock import now_millis, to_local
-from note_cue.consts.item_consts import FeedbackVerdict, ItemStatus
+from note_cue.consts.item_consts import FeedbackVerdict
 from note_cue.consts.time_consts import LLM_DATETIME_FORMAT
 from note_cue.dao import feedback_dao, item_dao
 from note_cue.dao.database import SessionFactory
@@ -56,23 +58,33 @@ class FeedbackService:
         self._session_factory = session_factory
         self._tz = tz
 
-    async def submit(self, item_id: int, verdict: FeedbackVerdict, correction: ItemCorrection | None = None) -> None:
-        """提交反馈：相关 → 已确认；无关 → 已忽略（之后相同文本的转发不再推送）；纠正 → 改字段并确认。
+    async def submit(self, item_id: int, verdict: FeedbackVerdict, correction: ItemCorrection | None = None) -> bool:
+        """提交反馈：相关 → 已确认（已过期的保持已过期，只记为相关）；无关 → 已忽略
+        （之后相同文本的转发不再推送）；纠正 → 改字段并确认。
+
+        状态写入用带条件的 UPDATE，与反馈记录在同一事务里提交，并发提交时最终状态与最后一条反馈一致。
+        状态没有变化（如对已确认事务再点确认）时不写重复反馈。
+
+        Returns:
+            是否记了这条反馈；False 表示状态没有变化，未记录。
 
         Raises:
             ItemNotFoundError: 事务不存在。
-            ValueError: verdict 为纠正但未提供 correction。
+            ValueError: verdict 为纠正但未提供 correction，或 verdict 不受支持。
             DAOError: 数据库读写失败。
         """
         if verdict == FeedbackVerdict.CORRECTED and correction is None:
             raise ValueError("correction is required for corrected verdict")
         now = now_millis()
         async with self._session_factory() as session:
+            # 先写后读：UPDATE 拿到写锁后再读事务，样例里的内容就是这次写入后的状态
+            is_updated = await self._apply(session, item_id, verdict, correction, now)
             item = await item_dao.get_item(session, item_id)
             if item is None:
                 raise ItemNotFoundError(f"item not found: {item_id}")
-            self._apply(item, verdict, correction)
-            item.gmt_modified = now
+            if not is_updated:
+                logger.info("feedback skipped, state unchanged, item_id=%d, verdict=%s", item_id, verdict)
+                return False
             feedback = Feedback(
                 item_id=item.id,
                 verdict=verdict,
@@ -83,23 +95,31 @@ class FeedbackService:
             await feedback_dao.insert_feedback(session, feedback)
             await session.commit()
         logger.info("feedback submitted, item_id=%d, verdict=%s", item_id, verdict)
+        return True
 
     @staticmethod
-    def _apply(item: NoticeItem, verdict: FeedbackVerdict, correction: ItemCorrection | None) -> None:
+    async def _apply(
+        session: AsyncSession,
+        item_id: int,
+        verdict: FeedbackVerdict,
+        correction: ItemCorrection | None,
+        now: int,
+    ) -> bool:
         match verdict:
             case FeedbackVerdict.IRRELEVANT:
-                item.status = ItemStatus.IGNORED
-                item.is_relevant = False
+                return await item_dao.mark_relevance(session, item_id, is_relevant=False, now=now)
             case FeedbackVerdict.RELEVANT:
-                item.status = ItemStatus.CONFIRMED
-                item.is_relevant = True
+                return await item_dao.mark_relevance(session, item_id, is_relevant=True, now=now)
             case FeedbackVerdict.CORRECTED if correction is not None:
-                item.status = ItemStatus.CONFIRMED
-                item.is_relevant = True
-                item.title = correction.title
-                item.start_at = correction.start_at
-                item.deadline_at = correction.deadline_at
-                item.location = correction.location
-                item.action_required = correction.action_required
+                return await item_dao.apply_correction(
+                    session,
+                    item_id,
+                    title=correction.title,
+                    start_at=correction.start_at,
+                    deadline_at=correction.deadline_at,
+                    location=correction.location,
+                    action_required=correction.action_required,
+                    now=now,
+                )
             case _:
                 raise ValueError(f"unsupported verdict: {verdict}")

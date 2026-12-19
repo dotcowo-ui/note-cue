@@ -189,8 +189,8 @@ async def test_discussion_reaches_model_and_mail(session_factory, profile, group
     assert "要不两两分吧" in item.source_text
     assert len(sources) == len(events)
     mail = format_item_mail(item, NotifyKind.IMMEDIATE, sources, TZ)
-    assert "群消息 · 小王（发起人）\n后天中午记得搞访谈" in mail
-    assert "群消息 · 小李\n要不两两分吧" in mail
+    assert "群消息 · 小王（发起人）\n> 后天中午记得搞访谈" in mail
+    assert "群消息 · 小李\n> 要不两两分吧" in mail
 
 
 async def test_discussion_drops_acknowledgements_and_duplicates(session_factory, profile, groups_config) -> None:

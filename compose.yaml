@@ -18,7 +18,8 @@ x-app: &app
 services:
   # ---------- 真实 QQ 接入层：LuckyLilliaBot 纯协议模式（结构参照上游 script/install-llbot-docker.sh） ----------
   # 不写 QQ 号、不写 Auth Token：都在 note-cue 看板「QQ 接入」页完成（录入 Token、扫码、换号）。
-  # WebUI 口令由 note-cue 首次连接时生成并设置，加密保存在 note-cue 数据库。
+  # WebUI 管理口令：看板「QQ 接入」页填写的优先，否则 app 读 ./data/llbot/webui_token.txt；
+  # 两者都没有且 LLBot 尚未设置口令时，由 note-cue 生成并设置，加密保存在 note-cue 数据库。
   llbot:
     image: linyuchen/llbot:9.0.13@sha256:24e9a9e37773391769a78e4f67d195f39a07e2ea6890cf8825760622daba4f71
     profiles: ["llbot", "record"]
@@ -54,8 +55,11 @@ services:
     depends_on:
       - llbot
     environment:
+      APP_ENV: prod
       ONEBOT_WS_URL: ws://llbot:3001
       LLBOT_WEBUI_URL: http://llbot:3080
+      # LLBot 数据目录 ./data/llbot 经 ./data:/app/data 挂进来，工作目录是 /app
+      LLBOT_WEBUI_PASSWORD_FILE: data/llbot/webui_token.txt
       WEB_HOST: 0.0.0.0
     volumes:
       - ./data:/app/data
@@ -78,6 +82,7 @@ services:
     depends_on:
       - mock-onebot
     environment:
+      APP_ENV: dev
       ONEBOT_WS_URL: ws://mock-onebot:3001
       WEB_HOST: 0.0.0.0
       DATABASE_URL: sqlite+aiosqlite:///data/demo.db
