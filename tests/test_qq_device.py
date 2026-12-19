@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import secrets
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -49,6 +50,7 @@ CAPTCHA_URL = "https://ti.qq.com/safe/tools/captcha/sms-verify-login?uin=0&sid=1
 NEW_DEVICE_URL = "https://accounts.qq.com/safe/verify?k=1"
 # QQ 密码、ticket 等在运行时生成，仓库里不出现像凭据的字面量
 QQ_LOGIN_PHRASE = secrets.token_urlsafe(12)
+EXPANDED_STEP_PATTERN = re.compile(r'id="qq-step-([a-z]+)" data-status="[a-z]+" data-expanded')
 
 
 class DeviceLlbot(FakeLlbot):
@@ -409,7 +411,10 @@ async def device_web(tmp_path: Path):
 async def test_page_shows_current_type_options_and_reasons(device_web) -> None:
     client, _ = device_web
     page = (await client.get("/qq")).text
-    assert "登录设备类型" in page and 'action="/qq/device"' in page
+    # 当前类型可用：直接到「登录」，设备一步折叠成摘要
+    assert 'data-current-step="login"' in page and "Linux 电脑 · 扫码登录" in page and 'action="/qq/device"' not in page
+    page = (await client.get("/qq?step=device")).text
+    assert "选择登录设备" in page and 'action="/qq/device"' in page
     assert "当前 Auth Token 不支持这个类型" in page and "断线补漏会失效" in page
     assert page.count("会与手机 QQ 互踢") == 2 and "未验证" in page
     assert 'value="watch" disabled' in page and 'value="linux" checked disabled' in page
@@ -422,7 +427,7 @@ async def test_page_online_and_not_direct_states(device_web) -> None:
     page = (await client.get("/qq")).text
     assert "退出登录后才能更改" in page and 'action="/qq/device"' not in page
     fake.online_uin, fake.mode = "", "native"
-    page = (await client.get("/qq")).text
+    page = (await client.get("/qq?step=device")).text
     assert "当前登录方式不支持选择设备类型" in page and 'action="/qq/device"' not in page
 
 
@@ -431,7 +436,7 @@ async def test_page_survives_malformed_llbot_data(device_web) -> None:
     garbage = httpx.Response(200, json={"success": True, "data": [None, {"x": 1}]})
     for path in ("/login-info", "/direct/supported-protocols", "/login-state"):
         fake.overrides[path] = garbage
-    response = await client.get("/qq")
+    response = await client.get("/qq?step=device")
     assert response.status_code == 200 and "暂时读不到 LLBot 的设备类型设置" in response.text
 
 
@@ -446,7 +451,8 @@ async def test_switch_form_requires_confirm_and_valid_type(device_web) -> None:
     assert response.headers["location"] == "/qq?device_notice=token_unsupported"
     response = await client.post("/qq/device", data={"csrf_token": token, "protocol": "macos", "confirm": "yes"})
     assert response.headers["location"] == "/qq?device_notice=changed" and fake.protocol == "macos"
-    assert "设备类型已切换" in (await client.get("/qq?device_notice=changed")).text
+    page = (await client.get("/qq?device_notice=changed")).text
+    assert "设备类型已切换" in page and 'id="qq-step-device" data-status="done" data-expanded' in page
 
 
 async def test_password_type_page_flow(device_web) -> None:
@@ -497,46 +503,46 @@ async def test_qrcode_failure_page_shows_reason_and_log_hint(device_web) -> None
     token = await _csrf(client, "/qq")
     await client.post("/qq/qrcode/refresh", data={"csrf_token": token})
     page = (await client.get("/qq")).text
-    assert "签名服务拒绝了请求" in page and 'href="#auth-token">Auth Token 卡片</a>更换' in page
-    assert 'id="auth-token"' in page
+    assert "签名服务拒绝了请求" in page and 'href="/qq?step=token#qq-step-token">第 2 步</a>更换' in page
 
 
-def _card_titles(page: str) -> list[str]:
-    return [chunk.split("</div>", 1)[0] for chunk in page.split('<div class="pk-card-title">')[1:]]
+def _expanded_steps(page: str) -> list[str]:
+    return EXPANDED_STEP_PATTERN.findall(page)
 
 
-async def test_card_order_for_qr_and_password_types(device_web) -> None:
+async def test_login_step_for_qr_and_password_types(device_web) -> None:
     client, fake = device_web
-    tail = ["登录设备类型", "Auth Token", "LLBot 管理口令"]
     page = (await client.get("/qq")).text
-    assert _card_titles(page) == ["登录状态", "扫码登录", "登录过的账号", *tail]
+    assert _expanded_steps(page) == ["login"] and 'action="/qq/qrcode/refresh"' in page and "登录过的账号" in page
     fake.protocol = "ipad"
     page = (await client.get("/qq")).text
-    assert _card_titles(page) == ["登录状态", "账号密码登录", "登录过的账号", *tail]
+    assert _expanded_steps(page) == ["login"] and 'action="/qq/password-login"' in page and "登录过的账号" in page
 
 
-async def test_llbot_unusable_stages_hide_device_and_login_cards(device_web) -> None:
+async def test_llbot_unusable_stages_hide_device_and_login(device_web) -> None:
     client, fake = device_web
-    hidden = ["登录状态", "LLBot 管理口令"]
     # LLBot 已有别的口令、看板没有：需要管理口令
     fake.plain = secrets.token_hex(8)
     page = (await client.get("/qq")).text
-    assert _card_titles(page) == hidden and "需要管理口令" in page
+    assert _expanded_steps(page) == ["connect"] and "需要填写 LLBot 的管理口令" in page
+    assert 'action="/qq/device"' not in page and 'action="/qq/qrcode/refresh"' not in page
     # 锁定：不再向 LLBot 发请求，也不显示设备类型与登录
     fake.lock_now()
     page = (await client.get("/qq")).text
-    assert "管理接口已锁定" in page and _card_titles(page) == hidden
+    assert "管理接口已锁定" in page and _expanded_steps(page) == ["connect"]
+    assert 'id="qq-step-device" data-status="locked"' in page
     sent = len(fake.requests)
     await client.get("/qq")
     assert len(fake.requests) == sent
 
 
-async def test_rejected_password_stage_hides_device_and_login_cards(device_web) -> None:
+async def test_rejected_password_stage_hides_device_and_login(device_web) -> None:
     client, fake = device_web
     await client.get("/qq")
     fake.plain = secrets.token_hex(8)
     page = (await client.get("/qq")).text
-    assert "管理口令被拒绝" in page and _card_titles(page) == ["登录状态", "LLBot 管理口令"]
+    assert "LLBot 拒绝了当前的管理口令" in page and _expanded_steps(page) == ["connect"]
+    assert 'action="/qq/device"' not in page
     assert fake.total_wrong == 1
 
 

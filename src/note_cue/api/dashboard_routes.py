@@ -44,6 +44,7 @@ from note_cue.consts.qq_device_consts import (
     PasswordLoginNotice,
     QqDeviceNotice,
 )
+from note_cue.consts.qq_wizard_consts import QqWizardStep
 from note_cue.consts.setting_consts import (
     MAX_EMAIL_LENGTH,
     MAX_HOSTNAME_LENGTH,
@@ -76,7 +77,7 @@ from note_cue.service.mail_template_service import (
     normalize_template_async,
     render_mail_async,
 )
-from note_cue.service.qq_login_service import ReplaceConfirmationRequiredError
+from note_cue.service.qq_login_service import ReplaceConfirmationRequiredError, build_wizard
 from note_cue.service.settings_service import SecretReentryRequiredError, UiPreferences
 
 router = APIRouter()
@@ -447,14 +448,29 @@ async def qq_page(
     device_notice: Annotated[QqDeviceNotice | None, Query()] = None,
     password_notice: Annotated[PasswordLoginNotice | None, Query()] = None,
     retry_after: Annotated[int, Query(ge=0, le=PASSWORD_LOGIN_WINDOW_SECONDS)] = 0,
+    step: Annotated[str, Query()] = "",
 ) -> HTMLResponse:
-    """QQ 接入页：登录（扫码或账号密码）、登录过的账号、设备类型、Auth Token、LLBot 管理口令。"""
-    page = await load_qq_page(get_context(request))
+    """QQ 接入页：按「连接 LLBot → Auth Token → 选择登录设备 → 登录 → 完成」引导，只展开当前这一步。
+
+    ``step`` 用来回看已完成的某一步，只认枚举白名单里的取值；其他值（含超长的）一律忽略，不报错。
+    带 ``device_notice`` 跳回时展开「选择登录设备」，好让用户看到切换结果。
+    """
+    context = get_context(request)
+    page = await load_qq_page(context)
+    requested = QqWizardStep(step) if step in QqWizardStep else None
+    if requested is None and device_notice is not None:
+        # 切换设备类型的结果显示在「选择登录设备」这一步里，跳回来时展开它
+        requested = QqWizardStep.DEVICE
+    wizard = build_wizard(page.login, page.device, requested)
+    groups = await context.dashboard.list_groups() if wizard.current == QqWizardStep.DONE else []
     return await render_page(
         request,
         "qq.html",
         {
             "view": page.login,
+            "wizard": wizard,
+            "group_count": len(groups),
+            "full_group_count": sum(1 for row in groups if row.group.tier == GroupTier.FULL),
             "password_source_label": WEBUI_PASSWORD_SOURCE_LABELS[page.login.password.source],
             "token_validation_label": TOKEN_VALIDATION_LABELS.get(page.login.token_validation, ""),
             "device": page.device,

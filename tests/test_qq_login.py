@@ -539,7 +539,7 @@ async def test_fresh_db_with_password_protected_llbot_never_counts_errors(tmp_pa
             for _ in range(3):
                 page = (await web.client.get("/qq")).text
                 assert (await web.client.get("/qq/status")).json() == {"stage": "webui_password_required"}
-            assert "需要管理口令" in page and 'action="/qq/password"' in page
+            assert "需要填写 LLBot 的管理口令" in page and 'action="/qq/password"' in page
     assert fake.total_wrong == 0
 
 
@@ -596,22 +596,27 @@ async def test_password_card_sources_and_clear(tmp_path: Path, source_file: Path
     async for web in _open_web(tmp_path, fake, source_file):
         client = web.client
         page = (await client.get("/qq")).text
+        # 连得上时第 1 步折叠成摘要，回看才展开管理口令
+        assert 'id="qq-step-connect" data-status="done"' in page and "管理口令：自动读取文件" in page
+        assert 'action="/qq/password"' not in page
+        page = (await client.get("/qq?step=connect")).text
         assert "LLBot 管理口令" in page and "自动读取文件" in page and 'action="/qq/password/clear"' not in page
 
         token = await _csrf(client, "/qq")
         await client.post("/qq/password", data={"csrf_token": token, "password": OTHER_PLAIN})
-        page = (await client.get("/qq")).text
+        assert "管理口令有需要处理的提示" in (await client.get("/qq")).text
+        page = (await client.get("/qq?step=connect")).text
         assert "看板保存的口令已被 LLBot 拒绝，当前使用自动读取的口令" in page
         assert 'action="/qq/password/clear"' in page
 
         response = await client.post("/qq/password/clear", data={"csrf_token": token})
         assert response.headers["location"] == "/qq?notice=password_cleared"
         assert (await web.context.app_settings.load_llbot_password()).value == ""
-        page = (await client.get("/qq")).text
+        page = (await client.get("/qq?step=connect")).text
         assert "自动读取文件" in page and "已被 LLBot 拒绝" not in page
 
         await client.post("/qq/password", data={"csrf_token": token, "password": OWNED_PLAIN})
-        page = (await client.get("/qq")).text
+        page = (await client.get("/qq?step=connect")).text
         assert "看板填写" in page
         for value in (OWNED_PLAIN, OTHER_PLAIN, hashlib.sha256(OWNED_PLAIN.encode()).hexdigest()):
             assert value not in page
@@ -626,14 +631,14 @@ async def test_password_card_generated_and_unset(qq_web) -> None:
     token = await _csrf(qq_web.client, "/qq")
     await qq_web.client.post("/qq/password/clear", data={"csrf_token": token})
     page = (await qq_web.client.get("/qq")).text
-    assert "未配置" in page and "note-cue 不会去猜" in page and "需要管理口令" in page
+    assert "未配置" in page and "note-cue 不会去猜" in page and "需要填写 LLBot 的管理口令" in page
 
 
 async def test_qq_page_flow(qq_web) -> None:
     client, fake = qq_web.client, qq_web.fake
     page = (await client.get("/qq")).text
     assert "Auth Token" in page and page.count('action="/qq/token"') == 1
-    assert "未填写" in page and "auth.luckylillia.com" in page and "LLBot 管理口令" in page
+    assert "还没有填写" in page and "auth.luckylillia.com" in page and 'data-current-step="token"' in page
     assert (await client.get("/qq/status")).json() == {"stage": "need_auth_token"}
 
     token = await _csrf(client, "/qq")
@@ -644,13 +649,17 @@ async def test_qq_page_flow(qq_web) -> None:
     assert AUTH_TOKEN not in page and fake.plain not in page
     assert f'src="{QRCODE}"' in page and "data-qq-poll" in page
     assert UIN not in page and OTHER_UIN not in page and f"*{UIN[-4:]}" in page
-    assert page.count('action="/qq/token"') == 1 and "更换 Token" in page and "有效" in page
+    # Token 有效：第 2 步折叠为摘要，回看时才出现更换表单
+    assert 'action="/qq/token"' not in page and "Auth Token 有效" in page
+    page = (await client.get("/qq?step=token")).text
+    assert page.count('action="/qq/token"') == 1 and "更换 Token" in page
 
     response = await client.post("/qq/quick-login", data={"csrf_token": token, "index": "0"})
     assert response.headers["location"] == "/qq?notice=quick_login_started" and fake.online_uin == UIN
     page = (await client.get("/qq")).text
     assert "已登录" in page and UIN not in page and "data-qq-poll" not in page
-    assert 'name="confirm_replace"' in page and "不会断开当前登录" in page
+    assert 'data-current-step="done"' in page and 'action="/qq/logout"' in page and 'href="/groups"' in page
+    assert 'name="confirm_replace"' in page and "不会断开当前登录" in page and page.count('action="/qq/token"') == 1
 
     response = await client.post("/qq/logout", data={"csrf_token": token})
     assert response.headers["location"] == "/qq?notice=logged_out" and fake.online_uin == ""
@@ -691,14 +700,20 @@ async def test_auth_token_card_shows_invalid_state_and_escapes_message(qq_web) -
 
     fake._route = with_message
     page = (await client.get("/qq")).text
-    assert "无效" in page and "&lt;b&gt;坏&lt;/b&gt;" in page and "<b>坏</b>" not in page
+    assert (
+        "无效" in page
+        and 'data-current-step="token"' in page
+        and "&lt;b&gt;坏&lt;/b&gt;" in page
+        and "<b>坏</b>" not in page
+    )
     assert "x" * 300 not in page and page.count('action="/qq/token"') == 1
 
 
 async def test_token_card_hidden_when_llbot_unreachable(qq_web) -> None:
     _replace_transport(qq_web, _down)
     page = (await qq_web.client.get("/qq")).text
-    assert "连不上 LLBot" in page and 'action="/qq/token"' not in page and "LLBot 管理口令" in page
+    assert "还没连上 LLBot" in page and 'action="/qq/token"' not in page and "LLBot 管理口令" in page
+    assert "docker compose --profile llbot up -d llbot" in page and 'data-current-step="connect"' in page
 
 
 @pytest.mark.parametrize(
@@ -740,7 +755,7 @@ async def test_rejected_password_can_be_replaced(qq_web) -> None:
     await client.get("/qq")
     fake.plain = OTHER_PLAIN
     page = (await client.get("/qq")).text
-    assert "管理口令被拒绝" in page and 'action="/qq/password"' in page
+    assert "LLBot 拒绝了当前的管理口令" in page and 'action="/qq/password"' in page
     token = await _csrf(client, "/qq")
     response = await client.post("/qq/password", data={"csrf_token": token, "password": OTHER_PLAIN})
     assert response.headers["location"] == "/qq?notice=password_saved"

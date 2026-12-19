@@ -110,6 +110,18 @@ class QqDeviceView:
         is_idle = self.is_available and self.is_direct and not self.is_online
         return is_idle and any(option.is_selectable for option in self.options)
 
+    @property
+    def needs_choice(self) -> bool:
+        """当前类型没法直接用来登录、必须先选一个：类型未知，或当前 Auth Token 不支持当前类型。
+
+        读不到设置、非纯协议模式时没有可选的，不算需要选择。
+        """
+        if not (self.is_available and self.is_direct) or self.is_online:
+            return False
+        if self.current is None:
+            return True
+        return any(option.is_current and option.unavailable_reason is not None for option in self.options)
+
 
 @dataclass(frozen=True, slots=True)
 class LoginState:
