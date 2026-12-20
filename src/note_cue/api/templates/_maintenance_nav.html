@@ -1,0 +1,11 @@
+{# 设置页标签行 + 「维护」标签（维护是独立页面，标签行与设置页保持一致）。变量：tabs。 #}
+{% set TAB_LABELS = {'appearance': '外观', 'llm': '模型', 'mail': '邮件', 'bark': 'Bark', 'security': '安全'} %}
+<header class="page-header settings-header">
+  <div class="page-heading">
+    <h1 class="settings-title">设置</h1>
+  </div>
+</header>
+<nav class="settings-tabs" aria-label="设置分类">
+  {% for value in tabs %}<a class="settings-tab" href="/settings?tab={{ value }}">{{ TAB_LABELS[value] }}</a>{% endfor %}
+  <a class="settings-tab" href="/maintenance" aria-current="page">维护</a>
+</nav>

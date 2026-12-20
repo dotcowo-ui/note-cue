@@ -1,0 +1,125 @@
+{# 维护页。变量：overview (MaintenanceOverview)、notice (MaintenanceNotice | None)、tidy_result (MaintenanceJob | None)、
+   refresh_seconds（>0 时由 js/maintenance.js 定时刷新）、tabs。 #}
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}维护 · 设置 · note-cue{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css"><link rel="stylesheet" href="/static/css/maintenance.css">{% endblock %}
+{% block scripts %}<script src="/static/js/maintenance.js" defer></script>{% endblock %}
+{% set NOTICES = {
+  'started': ('success', '已开始重新整理', '在后台分批进行，可以离开这个页面；回来刷新即可看到进度。'),
+  'resumed': ('success', '已继续重新整理', '从上次停下的地方接着判断。'),
+  'busy': ('warning', '已有整理任务', '同一时间只能有一个整理任务。请等它完成；暂停中的任务请点「继续」。'),
+  'nothing': ('warning', '没有需要重新整理的内容', '没有可以重判的自动事务。'),
+  'no_budget': ('warning', '今日模型预算已用完', '明天再来，或到「设置 › 模型」提高每日预算后再试。'),
+  'not_paused': ('warning', '没有可以继续的任务', '任务可能已经完成。'),
+} %}
+{% set STATUS_LABELS = {'running': ('default', '进行中'), 'paused': ('warning', '已暂停'), 'done': ('success', '已完成')} %}
+{% set PAUSE_LABELS = {
+  'budget': '今日模型预算已用完。明天或提高预算后点「继续」。',
+  'not_configured': '还没有配置模型 API Key。配好后点「继续」。',
+  'request_failed': '模型请求失败（网络或限流）。稍后点「继续」。',
+  'interrupted': '程序在整理途中重启了。点「继续」接着做。',
+  'error': '整理时出错了，详情见服务日志。可以点「继续」重试。',
+} %}
+{% set KIND_LABELS = {'reorganize': '全量重新整理', 'tidy': '整理现有事务'} %}
+{% block content %}
+{% include "_maintenance_nav.html" %}
+{% if notice %}
+<div class="pk-alert" data-variant="{{ NOTICES[notice][0] }}" role="status">
+  {{ icon('alert') }}
+  <div class="pk-alert-title">{{ NOTICES[notice][1] }}</div>
+  <div class="pk-alert-description">{{ NOTICES[notice][2] }}</div>
+</div>
+{% endif %}
+{% if tidy_result %}
+<div class="pk-alert" data-variant="success" role="status">
+  {{ icon('check') }}
+  <div class="pk-alert-title">整理完成</div>
+  <div class="pk-alert-description">合并掉 {{ tidy_result.deleted_items }} 条重复事务（并入 {{ tidy_result.merged_items }} 条保留的事务），归档 {{ tidy_result.archived_items }} 条已过期的事务。</div>
+</div>
+{% endif %}
+
+{% set job = overview.reorganize_job %}
+<section class="settings-group" id="reorganize" {% if refresh_seconds %}data-refresh-seconds="{{ refresh_seconds }}"{% endif %}>
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">全量重新整理
+      {% if job %}
+        {% set shown = 'paused' if job.status == 'running' and not overview.is_reorganize_running else job.status %}
+        <span class="pk-badge" data-variant="{{ STATUS_LABELS[shown][0] }}">{{ STATUS_LABELS[shown][1] }}</span>
+      {% endif %}
+    </h2>
+    <p class="settings-group-hint">清掉自动生成的事务，把它们的来源消息按当前规则（画像、群分级、反馈样例）重新交给模型判断。你亲手确认、忽略或纠正过的事务保留不动。整理过程中产生的事务不推送。</p>
+  </header>
+  {% if job %}
+  <dl class="maintenance-stats numeric">
+    <div><dt>已重判消息</dt><dd>{{ job.done_messages }} / {{ job.total_messages }}</dd></div>
+    <div><dt>清除的自动事务</dt><dd>{{ job.deleted_items }}</dd></div>
+    <div><dt>新建事务</dt><dd>{{ job.created_items }}</dd></div>
+    <div><dt>并入已有事务</dt><dd>{{ job.merged_items }}</dd></div>
+    <div><dt>保留（人工处理过）</dt><dd>{{ job.kept_items }}</dd></div>
+    <div><dt>保留（无法重判）</dt><dd>{{ job.unrejudgeable_items }}</dd></div>
+  </dl>
+  <progress class="maintenance-progress" max="{{ [job.total_messages, 1] | max }}" value="{{ job.done_messages }}" aria-label="重新整理进度"></progress>
+  <p class="settings-prose">开始于 {{ job.gmt_create | display_time }}{% if job.finished_at %}，完成于 {{ job.finished_at | display_time }}{% if job.archived_items %}，归档了 {{ job.archived_items }} 条已过期的事务{% endif %}{% endif %}。
+    {% if overview.is_reorganize_running %}正在后台进行，刷新页面可看到最新进度。{% endif %}
+    {% if job.status != 'done' and not overview.is_reorganize_running %}
+      {% if job.status == 'running' %}{{ PAUSE_LABELS['interrupted'] }}{% else %}{{ PAUSE_LABELS.get(job.pause_reason, '') }}{% endif %}
+      还有 {{ overview.queued_messages }} 条消息没有重判，它们原来的事务已清除，继续后会重新生成。
+    {% endif %}
+  </p>
+  {% endif %}
+  <div class="settings-actions">
+    {% if overview.is_reorganize_running %}
+    <a class="pk-btn" data-variant="outline" href="/maintenance">{{ icon('refresh') }} 刷新进度</a>
+    {% elif job and job.status != 'done' %}
+    <a class="pk-btn" href="/maintenance/reorganize">继续重新整理…</a>
+    {% else %}
+    <a class="pk-btn" data-variant="outline" href="/maintenance/reorganize">重新整理…</a>
+    {% endif %}
+  </div>
+</section>
+
+<section class="settings-group" id="tidy">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">只整理现有事务</h2>
+    <p class="settings-group-hint">不调用模型：合并同一个群里标题相同、时间相同的重复事务，把时间已过但还挂着的事务归档为已过期。人工处理过的事务不会被合并掉。</p>
+  </header>
+  <div class="settings-actions">
+    <a class="pk-btn" data-variant="outline" href="/maintenance/tidy">整理现有事务…</a>
+  </div>
+</section>
+
+<section class="settings-group">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">今日模型预算</h2>
+  </header>
+  {% set budget = overview.budget %}
+  <p class="settings-prose numeric">已花 {{ budget.spent_micro_usd | usd }}，每日上限 {{ budget.budget_micro_usd | usd }}，剩余 {{ budget.remaining_micro_usd | usd }}。</p>
+</section>
+
+{% if overview.recent_jobs %}
+<section class="settings-group">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">最近的维护</h2>
+  </header>
+  <div class="table-wrap">
+    <table class="pk-table">
+      <thead><tr><th>时间</th><th>操作</th><th>状态</th><th>结果</th></tr></thead>
+      <tbody>
+      {% for item in overview.recent_jobs %}
+        <tr>
+          <td class="numeric">{{ item.gmt_create | display_time }}</td>
+          <td>{{ KIND_LABELS[item.kind] }}</td>
+          <td>{{ STATUS_LABELS[item.status][1] }}</td>
+          <td class="numeric">
+            {% if item.kind == 'tidy' %}合并 {{ item.deleted_items }} · 归档 {{ item.archived_items }}
+            {% else %}重判 {{ item.done_messages }}/{{ item.total_messages }} · 新建 {{ item.created_items }}{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

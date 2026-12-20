@@ -60,6 +60,7 @@
 </header>
 <nav class="settings-tabs" aria-label="设置分类">
   {% for value in tabs %}<a class="settings-tab" href="/settings?tab={{ value }}" {% if tab == value %}aria-current="page"{% endif %}>{{ TAB_LABELS[value] }}</a>{% endfor %}
+  <a class="settings-tab" href="/maintenance">维护</a>
 </nav>
 {% if secret_error %}
 <div class="pk-alert" data-variant="destructive" role="alert">

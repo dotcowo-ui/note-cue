@@ -17,6 +17,7 @@ from note_cue.api import (
     dashboard_routes,
     health_routes,
     item_routes,
+    maintenance_routes,
     qq_device_routes,
 )
 from note_cue.api.deps import STATIC_DIR, build_templates
@@ -212,4 +213,5 @@ def create_app(context: AppContext, stored: StoredCredentialState = NO_STORED_CR
     app.include_router(qq_device_routes.router)
     app.include_router(item_routes.router)
     app.include_router(calendar_page_routes.router)
+    app.include_router(maintenance_routes.router)
     return app

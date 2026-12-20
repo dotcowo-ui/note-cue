@@ -1,0 +1,102 @@
+{# 维护操作的确认页（不用 confirm() 弹窗，无 JS 可用）。变量：kind (MaintenanceKind)、overview (MaintenanceOverview)、tabs；
+   重新整理另有 preview (ReorganizePreview | None)、is_resumable；整理现有事务另有 tidy_preview (TidyResult | None)。 #}
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}确认 · 维护 · note-cue{% endblock %}
+{% block styles %}<link rel="stylesheet" href="/static/css/settings.css"><link rel="stylesheet" href="/static/css/maintenance.css">{% endblock %}
+{% macro csrf_field() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+{%- endmacro %}
+{% block content %}
+{% include "_maintenance_nav.html" %}
+{% set budget = overview.budget %}
+{% if overview.is_reorganize_running %}
+<section class="settings-group confirm-panel">
+  <div class="pk-alert" data-variant="warning" role="status">
+    {{ icon('alert') }}
+    <div class="pk-alert-title">重新整理正在进行</div>
+    <div class="pk-alert-description">同一时间只能有一个整理任务，请等它完成后再来。</div>
+  </div>
+  <div class="settings-actions"><a class="pk-btn" data-variant="outline" href="/maintenance">{{ icon('arrow-left') }} 返回维护页</a></div>
+</section>
+
+{% elif kind == 'reorganize' and is_resumable %}
+{% set job = overview.reorganize_job %}
+<section class="settings-group confirm-panel">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">继续重新整理？</h2>
+    <p class="settings-group-hint">上次的重新整理停在了中途。继续后从停下的地方接着判断，不会再清除任何事务。</p>
+  </header>
+  <dl class="maintenance-stats numeric">
+    <div><dt>还没重判的消息</dt><dd>{{ overview.queued_messages }}</dd></div>
+    <div><dt>已重判</dt><dd>{{ job.done_messages }} / {{ job.total_messages }}</dd></div>
+    <div><dt>今日剩余预算</dt><dd>{{ budget.remaining_micro_usd | usd }}</dd></div>
+  </dl>
+  {% if budget.remaining_micro_usd <= 0 %}
+  <p class="settings-prose">今日模型预算已用完，现在继续会立刻停下。明天再来，或先到「设置 › 模型」提高每日预算。</p>
+  {% endif %}
+  <form method="post" action="/maintenance/reorganize/resume" class="settings-actions">
+    {{ csrf_field() }}
+    <button type="submit" class="pk-btn">继续重新整理</button>
+    <a class="pk-btn" data-variant="ghost" href="/maintenance">取消</a>
+  </form>
+</section>
+
+{% elif kind == 'reorganize' %}
+<section class="settings-group confirm-panel">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">确认全量重新整理？</h2>
+    <p class="settings-group-hint">自动生成的事务会先被清除，再由模型按当前规则重新判断它们的来源消息、生成新事务。这一步不能撤销。整理中产生的事务不会推送到手机、邮件或 QQ。</p>
+  </header>
+  <dl class="maintenance-stats numeric">
+    <div><dt>将清除的自动事务</dt><dd>{{ preview.delete_items }}</dd></div>
+    <div><dt>保留（人工处理过）</dt><dd>{{ preview.kept_items }}</dd></div>
+    <div><dt>保留（无法重判）</dt><dd>{{ preview.unrejudgeable_items }}</dd></div>
+    <div><dt>将重判的消息</dt><dd>{{ preview.messages }}</dd></div>
+    <div><dt>预计模型调用</dt><dd>约 {{ preview.candidates }} 次</dd></div>
+    <div><dt>今日剩余预算</dt><dd>{{ budget.remaining_micro_usd | usd }}</dd></div>
+  </dl>
+  <ul class="confirm-notes">
+    <li>你确认、忽略或纠正过的事务保留不动，它们的来源消息也不会重判。</li>
+    <li>每条候选至少调用一次模型，返回格式不对时最多 {{ preview.max_calls_per_candidate }} 次。{% if preview.estimated_cost_micro_usd is not none %}按以往平均单次费用估算约 {{ preview.estimated_cost_micro_usd | usd }}。{% else %}还没有调用记录，暂时估不出费用。{% endif %}</li>
+    <li>可重判的范围是库里仍保存着原始消息的事务{% if preview.oldest_sent_at %}（消息发于 {{ preview.oldest_sent_at | display_time }} 至 {{ preview.newest_sent_at | display_time }}）{% endif %}；原始消息已不在库里的 {{ preview.unrejudgeable_items }} 条自动事务无法重判，保留原样。</li>
+    <li>在后台分批进行，不用停在这个页面。今日预算用完会暂停，已清除但还没重判的事务要等继续后才会重新生成；之后在维护页点「继续」即可。</li>
+  </ul>
+  {% if budget.remaining_micro_usd <= 0 %}
+  <div class="pk-alert" data-variant="warning" role="status">
+    {{ icon('alert') }}
+    <div class="pk-alert-title">今日模型预算已用完</div>
+    <div class="pk-alert-description">现在不能开始。明天再来，或先到「设置 › 模型」提高每日预算。</div>
+  </div>
+  {% endif %}
+  <form method="post" action="/maintenance/reorganize" class="settings-actions">
+    {{ csrf_field() }}
+    <button type="submit" class="pk-btn" data-variant="destructive" {% if preview.messages == 0 or budget.remaining_micro_usd <= 0 %}disabled{% endif %}>清除并重新整理</button>
+    <a class="pk-btn" data-variant="ghost" href="/maintenance">取消</a>
+  </form>
+</section>
+
+{% else %}
+<section class="settings-group confirm-panel">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">确认整理现有事务？</h2>
+    <p class="settings-group-hint">不调用模型，也不推送。下面是按当前数据试算的结果，确认后立即执行。</p>
+  </header>
+  <dl class="maintenance-stats numeric">
+    <div><dt>将合并掉的重复事务</dt><dd>{{ tidy_preview.merged_items }}</dd></div>
+    <div><dt>并入的保留事务</dt><dd>{{ tidy_preview.keeper_items }}</dd></div>
+    <div><dt>将归档的过期事务</dt><dd>{{ tidy_preview.archived_items }}</dd></div>
+  </dl>
+  <ul class="confirm-notes">
+    <li>重复的判定很保守：同一个群、标题去掉空格标点后完全相同，并且开始与截止时间都相同；两条都没有时间的，创建时间相差不超过 {{ untimed_window_hours }} 小时才算。</li>
+    <li>合并时保留最早的一条（有人工处理过的优先保留），被合并的事务的来源消息挂到保留的那条上。人工处理过的事务不会被合并掉，内容也不会被改动。</li>
+    <li>开始和截止时间都已过去、却还在「待处理 / 已确认」的事务，按现有过期规则归档为「已过期」。</li>
+  </ul>
+  <form method="post" action="/maintenance/tidy" class="settings-actions">
+    {{ csrf_field() }}
+    <button type="submit" class="pk-btn" {% if tidy_preview.merged_items == 0 and tidy_preview.archived_items == 0 %}disabled{% endif %}>整理</button>
+    <a class="pk-btn" data-variant="ghost" href="/maintenance">取消</a>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

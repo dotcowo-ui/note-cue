@@ -24,6 +24,7 @@ from note_cue.service.feedback_service import FeedbackService
 from note_cue.service.ingest_service import IngestService
 from note_cue.service.item_service import ItemService
 from note_cue.service.mail_template_service import MailTemplateService
+from note_cue.service.maintenance_service import MaintenanceService
 from note_cue.service.notify_service import NotifyService
 from note_cue.service.pipeline import Pipeline
 from note_cue.service.qq_device_service import QqDeviceService
@@ -63,6 +64,7 @@ class AppContext:
     qq_login: QqLoginService
     qq_device: QqDeviceService
     qq_password_login: QqPasswordLoginService
+    maintenance: MaintenanceService
     closers: list[Closer] = field(default_factory=list)
 
     async def close(self) -> None:
@@ -139,6 +141,11 @@ def build_context(
         session_factory, notifiers, tz, MailTemplateService(app_settings.get_mail_template), settings.app_env
     )
     pipeline = Pipeline(session_factory, classify, items, notify, window_millis)
+    maintenance = MaintenanceService(
+        session_factory, pipeline, classify, items, app_settings.get_daily_budget, tz, window_millis
+    )
+    # 先停维护后台任务（它要写库），再关其他客户端
+    closers.insert(0, maintenance.close)
     return AppContext(
         settings=settings,
         engine=engine,
@@ -158,5 +165,6 @@ def build_context(
         qq_login=QqLoginService(llbot),
         qq_device=QqDeviceService(llbot),
         qq_password_login=QqPasswordLoginService(llbot),
+        maintenance=maintenance,
         closers=closers,
     )

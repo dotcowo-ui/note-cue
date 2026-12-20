@@ -199,3 +199,45 @@ class AppSetting(Base):
     value: Mapped[str] = mapped_column(Text, default="")
     gmt_create: Mapped[int] = mapped_column(BigInteger)
     gmt_modified: Mapped[int] = mapped_column(BigInteger)
+
+
+class MaintenanceJob(Base):
+    """看板「维护」任务：全量重新整理（后台分批执行，可暂停后继续）与整理现有事务（同步执行，只留结果）。"""
+
+    __tablename__ = "maintenance_job"
+    __table_args__ = (Index("idx_maintenance_job_kind_status", "kind", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH))
+    status: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH))
+    pause_reason: Mapped[str] = mapped_column(String(SHORT_STRING_LENGTH), default="")
+    total_messages: Mapped[int] = mapped_column(Integer, default=0)
+    """开始时排进队列、要重新判断的消息数。"""
+    done_messages: Mapped[int] = mapped_column(Integer, default=0)
+    deleted_items: Mapped[int] = mapped_column(Integer, default=0)
+    """重新整理：开始时清掉的自动事务数；整理现有事务：被合并掉的事务数。"""
+    kept_items: Mapped[int] = mapped_column(Integer, default=0)
+    """重新整理：人工处理过而保留的事务数。"""
+    unrejudgeable_items: Mapped[int] = mapped_column(Integer, default=0)
+    """重新整理：来源消息已不在库里、无法重判而保留的自动事务数。"""
+    created_items: Mapped[int] = mapped_column(Integer, default=0)
+    merged_items: Mapped[int] = mapped_column(Integer, default=0)
+    """重新整理：并入已有事务的候选数；整理现有事务：作为保留方吸收了重复项的事务数。"""
+    archived_items: Mapped[int] = mapped_column(Integer, default=0)
+    llm_candidates: Mapped[int] = mapped_column(Integer, default=0)
+    """重新整理：已交给模型判断的候选数。"""
+    gmt_create: Mapped[int] = mapped_column(BigInteger)
+    gmt_modified: Mapped[int] = mapped_column(BigInteger)
+    finished_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class MaintenanceQueue(Base):
+    """重新整理待重判的消息。判断完的随事务写入一起删除，暂停后剩下的就是还没重判的部分。"""
+
+    __tablename__ = "maintenance_queue"
+    __table_args__ = (Index("idx_maintenance_queue_job_sent", "job_id", "sent_at"),)
+
+    job_id: Mapped[int] = mapped_column(ForeignKey("maintenance_job.id", ondelete="CASCADE"), primary_key=True)
+    raw_message_id: Mapped[int] = mapped_column(ForeignKey("raw_message.id", ondelete="CASCADE"), primary_key=True)
+    sent_at: Mapped[int] = mapped_column(BigInteger)
+    """冗余消息发出时间：按时间顺序分批取，不必每批联表排序。"""
