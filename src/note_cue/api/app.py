@@ -15,6 +15,7 @@ from note_cue.api import (
     calendar_page_routes,
     calendar_routes,
     dashboard_routes,
+    group_routes,
     health_routes,
     item_routes,
     qq_device_routes,
@@ -209,6 +210,7 @@ def create_app(context: AppContext, stored: StoredCredentialState = NO_STORED_CR
     app.include_router(health_routes.router)
     app.include_router(calendar_routes.router)
     app.include_router(dashboard_routes.router)
+    app.include_router(group_routes.router)
     app.include_router(qq_device_routes.router)
     app.include_router(item_routes.router)
     app.include_router(calendar_page_routes.router)
