@@ -11,3 +11,11 @@ class ItemNotFoundError(ServiceError):
 
 class InvalidInputError(ServiceError):
     """用户输入不合法。"""
+
+
+class BulkLimitError(ServiceError):
+    """批量操作逐条勾选的事务超过单次上限。"""
+
+
+class BulkUndoUnavailableError(ServiceError):
+    """批次不存在、已撤销过或已过撤销时限。"""

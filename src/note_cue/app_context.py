@@ -15,6 +15,7 @@ from note_cue.manager.llbot_client import LlbotClient, WebuiPasswordFile
 from note_cue.manager.llm_client import JsonCompleter, ReloadingLlmClient
 from note_cue.manager.notifier import BarkNotifier, EmailNotifier, Notifier, QQPrivateNotifier
 from note_cue.manager.secret_box import SecretBox
+from note_cue.service.bulk_service import BulkService
 from note_cue.service.calendar_service import CalendarService
 from note_cue.service.calendar_view_service import CalendarViewService
 from note_cue.service.classify_service import ClassifyService
@@ -56,6 +57,7 @@ class AppContext:
     calendar: CalendarService
     calendar_view: CalendarViewService
     feedback: FeedbackService
+    bulk: BulkService
     dashboard: DashboardService
     app_settings: SettingsService
     dashboard_auth: DashboardAuthService
@@ -151,6 +153,7 @@ def build_context(
         calendar=CalendarService(session_factory, tz),
         calendar_view=CalendarViewService(session_factory, tz),
         feedback=FeedbackService(session_factory, tz),
+        bulk=BulkService(session_factory, tz),
         dashboard=DashboardService(session_factory, tz),
         app_settings=app_settings,
         dashboard_auth=DashboardAuthService(app_settings, settings),
