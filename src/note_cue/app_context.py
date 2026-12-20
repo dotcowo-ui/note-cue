@@ -154,7 +154,7 @@ def build_context(
         calendar_view=CalendarViewService(session_factory, tz),
         feedback=FeedbackService(session_factory, tz),
         bulk=BulkService(session_factory, tz),
-        dashboard=DashboardService(session_factory, tz),
+        dashboard=DashboardService(session_factory, tz, frozenset(rule.group_id for rule in groups_config.groups)),
         app_settings=app_settings,
         dashboard_auth=DashboardAuthService(app_settings, settings),
         pipeline=pipeline,

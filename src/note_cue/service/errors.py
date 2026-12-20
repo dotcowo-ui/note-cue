@@ -19,3 +19,7 @@ class BulkLimitError(ServiceError):
 
 class BulkUndoUnavailableError(ServiceError):
     """批次不存在、已撤销过或已过撤销时限。"""
+
+
+class TooManyGroupsError(InvalidInputError):
+    """一次批量设置涉及的群数超过上限。"""
