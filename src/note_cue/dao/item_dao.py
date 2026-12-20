@@ -490,3 +490,107 @@ async def count_by_group(session: AsyncSession) -> dict[int, int]:
     """每个群整理出的事务数（按事务的首个来源群计）。"""
     rows = await session.execute(select(NoticeItem.group_id, func.count()).group_by(NoticeItem.group_id))
     return {group_id: count for group_id, count in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class ItemState:
+    """事务的状态快照：批量操作记录操作前后的状态，撤销时比对。"""
+
+    item_id: int
+    status: str
+    is_relevant: bool
+    gmt_modified: int
+
+
+@wrap_dao_errors
+async def list_states(session: AsyncSession, item_ids: Sequence[int]) -> dict[int, ItemState]:
+    """按 id 读取事务的状态快照；不存在的 id 不在结果里。直接读库，不取会话里可能过期的对象。"""
+    if not item_ids:
+        return {}
+    statement = select(NoticeItem.id, NoticeItem.status, NoticeItem.is_relevant, NoticeItem.gmt_modified).where(
+        NoticeItem.id.in_(item_ids)
+    )
+    rows = await session.execute(statement)
+    return {row.id: ItemState(row.id, row.status, row.is_relevant, row.gmt_modified) for row in rows}
+
+
+@wrap_dao_errors
+async def list_fresh_items(session: AsyncSession, item_ids: Sequence[int]) -> list[NoticeItem]:
+    """按 id 读取事务，覆盖会话里已有的旧对象（刚用带条件的 UPDATE 改过状态时用）。"""
+    if not item_ids:
+        return []
+    statement = (
+        select(NoticeItem)
+        .where(NoticeItem.id.in_(item_ids))
+        .order_by(NoticeItem.id)
+        .execution_options(populate_existing=True)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def list_active_ids(
+    session: AsyncSession, limit: int, *, statuses: Sequence[str], urgency: str | None = None
+) -> list[int]:
+    """``list_active`` 同条件、同顺序的事务 id（批量操作按筛选条件重新计算集合时用）。"""
+    earliest = _earliest_time()
+    statement = (
+        select(NoticeItem.id)
+        .where(*_active_where(statuses, urgency))
+        .order_by(earliest.is_(None), earliest, NoticeItem.id.desc())
+        .limit(limit)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def list_recent_expired_unhandled_ids(
+    session: AsyncSession, time_after: int, limit: int, *, urgency: str | None = None
+) -> list[int]:
+    """``list_recent_expired_unhandled`` 同条件、同顺序的事务 id。"""
+    statement = (
+        select(NoticeItem.id)
+        .where(*_expired_unhandled_where(time_after, urgency))
+        .order_by(NoticeItem.id.desc())
+        .limit(limit)
+    )
+    return list(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def list_filtered_ids(session: AsyncSession, query: ItemQuery, limit: int) -> tuple[list[int], int]:
+    """``list_page`` 同条件、同顺序的事务 id，从第一条起最多 ``limit`` 条（不分页）。
+
+    Returns:
+        (事务 id, 符合条件的总数)。
+    """
+    base = _filtered(query)
+    total = int(await session.scalar(select(func.count()).select_from(base.subquery())) or 0)
+    statement = (
+        base.with_only_columns(NoticeItem.id).order_by(*SORT_COLUMNS[query.sort], NoticeItem.id.desc()).limit(limit)
+    )
+    return list(await session.scalars(statement)), total
+
+
+@wrap_dao_errors
+async def restore_if_unchanged(session: AsyncSession, applied: ItemState, previous: ItemState, now: int) -> bool:
+    """事务的状态、相关性与修改时间仍是 ``applied`` 那一组时，改回 ``previous`` 的状态与相关性（调用方负责提交）。
+
+    判断与写入在同一条 UPDATE 里：之后被人工改过、被过期扫描改过或并进了新消息的事务，修改时间已经变了，不会被覆盖。
+
+    Returns:
+        是否恢复了。
+    """
+    statement = (
+        update(NoticeItem)
+        .where(
+            NoticeItem.id == applied.item_id,
+            NoticeItem.status == applied.status,
+            NoticeItem.is_relevant.is_(applied.is_relevant),
+            NoticeItem.gmt_modified == applied.gmt_modified,
+        )
+        .values(status=previous.status, is_relevant=previous.is_relevant, gmt_modified=now)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return result.rowcount > 0

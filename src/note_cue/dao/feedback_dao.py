@@ -2,9 +2,10 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from note_cue.consts.bulk_consts import FeedbackSource
 from note_cue.dao.errors import wrap_dao_errors
 from note_cue.model.orm import Feedback
 
@@ -17,8 +18,17 @@ async def insert_feedback(session: AsyncSession, feedback: Feedback) -> None:
 
 @wrap_dao_errors
 async def list_recent(session: AsyncSession, limit: int) -> list[Feedback]:
-    """最近的反馈，按 id 升序返回，保证 prompt 前缀稳定以命中缓存。"""
-    newest = select(Feedback.id).order_by(Feedback.id.desc()).limit(limit).scalar_subquery()
+    """最近的单条人工反馈（few-shot 用），按 id 升序返回，保证 prompt 前缀稳定以命中缓存。
+
+    批量操作产生的反馈不取：批量是清理不是示范，几百条同样的忽略会把单条纠正全部挤出窗口。
+    """
+    newest = (
+        select(Feedback.id)
+        .where(Feedback.source == FeedbackSource.SINGLE)
+        .order_by(Feedback.id.desc())
+        .limit(limit)
+        .scalar_subquery()
+    )
     statement = select(Feedback).where(Feedback.id.in_(newest)).order_by(Feedback.id)
     return list(await session.scalars(statement))
 
@@ -37,3 +47,24 @@ async def list_item_ids_with_feedback(session: AsyncSession, item_ids: Sequence[
         return set()
     statement = select(Feedback.item_id).where(Feedback.item_id.in_(item_ids)).distinct()
     return set(await session.scalars(statement))
+
+
+@wrap_dao_errors
+async def insert_feedbacks(session: AsyncSession, feedbacks: Sequence[Feedback]) -> None:
+    """批量新增反馈并刷新出 id（调用方负责提交）。"""
+    session.add_all(feedbacks)
+    await session.flush()
+
+
+@wrap_dao_errors
+async def delete_by_ids(session: AsyncSession, feedback_ids: Sequence[int]) -> int:
+    """按 id 删除反馈（撤销批量操作时用，调用方负责提交）。
+
+    Returns:
+        删除的条数。
+    """
+    if not feedback_ids:
+        return 0
+    statement = delete(Feedback).where(Feedback.id.in_(feedback_ids)).execution_options(synchronize_session=False)
+    result = await session.execute(statement)
+    return result.rowcount
