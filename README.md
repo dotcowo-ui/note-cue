@@ -36,10 +36,11 @@ OneBot 11 WS ─> ingest ─> raw_message ─> prefilter ─> aggregate ─> cla
 - 发给模型之前，先脱敏手机号和长数字串；不发送发送者 QQ 号和真实群名，只发自己写的群备注。直通关键词只在本地匹配。
 - 日志里只记录群号尾号和消息段类型，不记录消息正文。
 - 看板有口令登录（常量时间比较）、签名会话 Cookie（HttpOnly、SameSite=Lax）、表单 CSRF token 和登录失败频控；模板自动转义；分页大小有上限；排序字段走白名单；CSP 只允许同源的脚本和样式文件，页面里没有内联脚本和内联样式，不加载任何第三方资源。
-- 退出登录会让此前签发的所有登录 Cookie 失效（包括其他设备上的）；升级到这一版后需要重新登录一次。
+- 退出登录、修改看板口令都会让此前签发的所有登录 Cookie 失效（包括其他设备上的）；升级到这一版后需要重新登录一次。
+- 看板口令在数据库里只存 scrypt 哈希（标准库 `hashlib.scrypt`，随机 salt，常量时间比较），不存原文、不可逆。`.env` 的 `DASHBOARD_PASSWORD` 只用于首次登录，登录成功即把哈希写库，之后以库为准。不提供「首次访问设置口令」的页面：看板在公网可达，谁先打开谁就能抢先设置。
 - 请求体总大小上限 1 MB，超出返回 413；HTML 页面不允许缓存（`Cache-Control: no-store`），另带 `Permissions-Policy` 关闭用不到的浏览器能力；开启 `WEB_HTTPS_ONLY` 时下发 HSTS。出错时返回带同样安全头的错误页，日志只记异常类型和路由，不记异常内容。
 - 在设置页修改模型接口地址、Bark 服务地址，或 SMTP 的服务器、端口（以及把加密方式改成明文）时，必须同时重新填写对应的密钥，已保存的密钥不会跟着发往新地址。回环和内网地址照常允许（自部署时模型、Bark、LLBot 常在本机或局域网）。
-- `CALENDAR_TOKEN` 留空表示不开放日历订阅；填写时至少 16 个字符，否则启动报错。同一来源连续猜错订阅地址会被暂时锁定。
+- 日历订阅 token 可以在「设置 → 安全」重新生成（旧链接立即失效）或关闭，加密存进数据库；`.env` 的 `CALENDAR_TOKEN` 只在看板上从没生成 / 关闭过时使用，留空表示不开放订阅，填写时至少 16 个字符，否则启动报错。同一来源连续猜错订阅地址会被暂时锁定。
 - 自定义邮件模板在沙箱里渲染，并限制输出长度和渲染时长（在后台线程执行）；超限按模板出错处理，退回默认模板。
 - 密钥只通过 `.env` / 环境变量注入，或在看板上填写后加密存入本机数据库；不进代码和仓库。`data/`（数据库、QQ 会话）和 `.env` 已被 git 忽略。
 - 所有端口只绑定 `127.0.0.1`，远程访问走 SSH 转发。
@@ -156,14 +157,17 @@ LLBot 的管理接口连续 4 次口令错误（不分来源）会锁定 1 小�
 - 密钥（模型 API Key、SMTP 授权码、Bark 设备 key）用 Fernet 加密后存进本机数据库，加密密钥由 `SESSION_SECRET` 经 HKDF 派生，不单独落盘。页面上只显示「已在看板设置 / 来自 .env / 未设置」，从不回显内容；输入框留空表示保持不变。
 - 勾选「清除」后，该密钥连 `.env` 里的值也不再使用，可以用来在网页上停用某个渠道。
 - 更换 `SESSION_SECRET` 后旧密文无法解密，页面会提示「无法解密，请重填」。
-- 只有启动必需的项留在 `.env`：OneBot 地址与 token、看板口令、`SESSION_SECRET`、日历 token、监听地址和端口，以及运行环境 `APP_ENV`（`dev` / `prod`，默认 `dev`，其他值拒绝启动；只用于邮件里的环境标记，见「邮件对接」）。
+- 看板口令与日历订阅在「设置 → 安全」修改，见下面的「服务器部署」。
+- 只有启动必需的项留在 `.env`：OneBot 地址与 token、`SESSION_SECRET`、首次引导用的看板口令与日历 token、监听地址和端口，以及运行环境 `APP_ENV`（`dev` / `prod`，默认 `dev`，其他值拒绝启动；只用于邮件里的环境标记，见「邮件对接」）。
 
 ## 服务器部署
 
 push 到 `main` 后，GitHub Actions 在测试和依赖扫描都通过后自动部署（`.github/workflows/ci.yml` 的 `deploy` 任务）。服务器访问不了 GitHub 和 Docker Hub，跨境直传镜像也太慢，所以只把构建所需的源码打包（约 300KB）经 SSH 传到 `~/note-cue/releases/<提交哈希>/`，由其中的 `deploy/deploy.sh` 在服务器上构建：基础镜像和 LLBot 镜像走 Docker 的国内镜像源，Python 依赖走腾讯云 PyPI 镜像（可用环境变量 `PIP_MIRROR` 改）。构建成功后才切换版本，等看板就绪，只保留最近 3 个版本。
 
 - 服务器需要：Docker 与 compose 插件，部署用户在 `docker` 组，Docker 配置可用的镜像源（`/etc/docker/daemon.json` 的 `registry-mirrors`，腾讯云主机可用 `https://mirror.ccs.tencentyun.com`）；部署目录 `~/note-cue`。
-- `~/note-cue/.env` 只在服务器上手工创建（权限 600），至少包含 `DASHBOARD_PASSWORD`、`SESSION_SECRET`、`CALENDAR_TOKEN`、`ONEBOT_TOKEN`；模型、邮件、Bark 在看板「设置」页填写。
+- `~/note-cue/.env` 只在服务器上手工创建（权限 600），至少包含 `SESSION_SECRET`、`ONEBOT_TOKEN`，首次部署还要有 `DASHBOARD_PASSWORD`（可选 `CALENDAR_TOKEN`）；模型、邮件、Bark 在看板「设置」页填写。
+- `DASHBOARD_PASSWORD` / `CALENDAR_TOKEN` 只用于首次引导：用 `DASHBOARD_PASSWORD` 登录一次后，口令哈希就存进数据库，之后在「设置 → 安全」修改口令、重新生成或关闭日历订阅，不用再 ssh 上去改 `.env` 重建容器。改过之后可以把这两项从 `.env` 删掉；还留着的话启动日志会有一条 WARNING 提醒它们已被忽略。库里没有口令哈希、`.env` 也没有 `DASHBOARD_PASSWORD` 时拒绝启动看板。
+- `SESSION_SECRET` 是会话签名密钥，也是库里各项密钥（模型 API Key、SMTP 授权码、Bark key、LLBot 口令、日历 token）的加密主密钥，必须留在 `.env`，不能和密文放进同一个库。更换它会让所有登录失效、库里的密钥解不开，需要在看板上重新填写（日历订阅需重新生成）；看板口令存的是哈希，不受影响。
 - 仓库 Secrets：`DEPLOY_SSH_KEY`（部署专用私钥）、`DEPLOY_KNOWN_HOSTS`（`ssh-keyscan -p <端口> <主机>` 的输出）、`DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`。
 - 所有端口只绑定服务器的 127.0.0.1；看板用 `ssh -L 8000:127.0.0.1:8000 <服务器>` 后打开 http://127.0.0.1:8000 。
 - 登录与日历 token 的失败频控按真实客户端 IP 统计：`deploy/compose.deploy.yaml` 给 app 设置 `CLIENT_IP_HEADER=EO-Connecting-IP`（EdgeOne 回源时携带的客户端 IP），并把 compose 的 default 网络固定为 `172.29.254.0/24`、只信任其网关 `TRUSTED_PROXY_CIDRS=172.29.254.1/32`——经 docker 端口映射进来的请求在容器里看到的对端地址都是这个网关。对端不在受信网段时忽略该头；头的取值缺失、非法、多值或超长时回退到对端地址并记 WARNING。IPv6 按 /64 归并计数。网段与服务器上已有网络冲突时，两处一起改。本机 `compose.yaml` 不开启。

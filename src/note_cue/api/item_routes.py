@@ -304,7 +304,7 @@ async def item_detail(request: Request, item_id: ItemId, origin: DetailOrigin = 
         detail = await context.dashboard.item_detail(item_id)
     except ItemNotFoundError:
         return await render_page(request, "error.html", {"message": "事务不存在"}, HTTP_NOT_FOUND)
-    is_feed_configured = bool(context.settings.calendar_token.get_secret_value())
+    is_feed_configured = bool((await context.app_settings.get_calendar_feed()).token)
     calendar_sync = await context.calendar.sync_state(detail.item, is_feed_configured=is_feed_configured)
     back_to = _parse_origin(origin)
     values = {

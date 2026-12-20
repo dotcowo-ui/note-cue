@@ -39,6 +39,7 @@ from note_cue.consts.web_consts import (
     SESSION_MAX_AGE_SECONDS,
     STATIC_CACHE_CONTROL,
 )
+from note_cue.service.settings_service import StoredCredentialState
 
 logger = logging.getLogger(__name__)
 
@@ -87,32 +88,63 @@ def _route_template(scope: Scope) -> str:
     return getattr(route, "path", UNMATCHED_ROUTE)
 
 
-def validate_web_secrets(context: AppContext) -> None:
-    """看板口令与会话密钥必须配置且足够长；日历 token 可以为空（关闭订阅），非空时同样要足够长。
+NO_STORED_CREDENTIALS = StoredCredentialState(has_password_hash=False, is_calendar_token_stored=False)
+"""未读库时的保守假设：看板口令与日历 token 都还在用 .env，启动校验按最严格的要求来。"""
+
+
+def validate_web_secrets(context: AppContext, stored: StoredCredentialState = NO_STORED_CREDENTIALS) -> None:
+    """启动校验：会话密钥必须配置且足够长；看板口令与日历 token 只在库里还没接管时才检查 .env。
+
+    - 会话密钥同时是加密主密钥，只能来自 .env。
+    - 库里没有口令哈希时 .env 必须有足够长的 ``DASHBOARD_PASSWORD``（首次登录用它引导）；两者都没有则拒绝启动——
+      看板在公网可达，不能开放「首次访问设置口令」。库里已有哈希时 .env 的值被忽略，还配着就记一条警告。
+    - 日历 token 为空表示不开放订阅；库里没接管时 .env 的值一旦配置就必须足够长，否则能被在线猜出来。
+
+    日志只提变量名，不记任何口令、token 或其长度。
+
+    Args:
+        stored: 库里已接管的凭据（由调用方读库得到）；缺省按都没有处理。
 
     Raises:
         MissingConfigError: 未配置或过短。
     """
     settings = context.settings
-    for name, secret in (
-        ("DASHBOARD_PASSWORD", settings.dashboard_password),
-        ("SESSION_SECRET", settings.session_secret),
-    ):
-        if len(secret.get_secret_value()) < MIN_SECRET_LENGTH:
-            raise MissingConfigError(f"{name} must be at least {MIN_SECRET_LENGTH} characters")
-    # 日历 token 为空表示不开放订阅；一旦配置就必须足够长，否则能被在线猜出来
+    if len(settings.session_secret.get_secret_value()) < MIN_SECRET_LENGTH:
+        raise MissingConfigError(f"SESSION_SECRET must be at least {MIN_SECRET_LENGTH} characters")
+    env_password = settings.dashboard_password.get_secret_value()
+    if stored.has_password_hash:
+        if env_password:
+            logger.warning(
+                "DASHBOARD_PASSWORD in .env is ignored: the dashboard password is stored in the database; "
+                "it can be removed from .env"
+            )
+    elif len(env_password) < MIN_SECRET_LENGTH:
+        raise MissingConfigError(
+            f"DASHBOARD_PASSWORD must be at least {MIN_SECRET_LENGTH} characters "
+            "(it bootstraps the first login; afterwards change it under Settings > Security)"
+        )
     calendar_token = settings.calendar_token.get_secret_value()
+    if stored.is_calendar_token_stored:
+        if calendar_token:
+            logger.warning(
+                "CALENDAR_TOKEN in .env is ignored: the calendar token is managed in the dashboard; "
+                "it can be removed from .env"
+            )
+        return
     if calendar_token and len(calendar_token) < MIN_SECRET_LENGTH:
         raise MissingConfigError(f"CALENDAR_TOKEN must be empty or at least {MIN_SECRET_LENGTH} characters")
 
 
-def create_app(context: AppContext) -> FastAPI:
+def create_app(context: AppContext, stored: StoredCredentialState = NO_STORED_CREDENTIALS) -> FastAPI:
     """创建看板应用。
+
+    Args:
+        stored: 库里已接管的凭据，见 ``validate_web_secrets``；正式启动时由 ``main`` 读库后传入。
 
     Raises:
         MissingConfigError: 看板密钥未配置。
     """
-    validate_web_secrets(context)
+    validate_web_secrets(context, stored)
     app = FastAPI(title=APP_TITLE, docs_url=None, redoc_url=None, openapi_url=None)
     is_https_only = context.settings.web_https_only
     app.state.context = context

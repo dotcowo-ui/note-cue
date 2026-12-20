@@ -7,6 +7,7 @@
 import hashlib
 import hmac
 import logging
+import secrets
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -14,10 +15,12 @@ from urllib.parse import urlsplit
 
 from note_cue.clock import now_millis
 from note_cue.config import Settings
+from note_cue.consts.auth_consts import CALENDAR_TOKEN_BYTES
 from note_cue.consts.llbot_consts import WEBUI_PASSWORD_FINGERPRINT_CONTEXT, WebuiPasswordSlot, WebuiPasswordSource
 from note_cue.consts.notify_consts import MAIL_LOG_LIMIT, NotifyChannel, SmtpSecurity
 from note_cue.consts.setting_consts import (
     BARK_SETTING_KEYS,
+    CREDENTIAL_SETTING_KEYS,
     INITIAL_SESSION_VERSION,
     LLBOT_SETTING_KEYS,
     LLM_SETTING_KEYS,
@@ -41,8 +44,8 @@ from note_cue.service.errors import InvalidInputError
 
 logger = logging.getLogger(__name__)
 
-PAGE_SETTING_KEYS = frozenset(SettingKey) - LLBOT_SETTING_KEYS - {SettingKey.SESSION_VERSION}
-"""设置页一次读出的设置项：页面要展示的全部内容，不含 LLBot 口令相关项和会话版本号。"""
+PAGE_SETTING_KEYS = frozenset(SettingKey) - LLBOT_SETTING_KEYS - CREDENTIAL_SETTING_KEYS - {SettingKey.SESSION_VERSION}
+"""设置页一次读出的设置项：页面要展示的全部内容，不含 LLBot 口令相关项、看板口令哈希、日历 token 和会话版本号。"""
 GROUPS_PAGE_SETTING_KEYS = UI_SETTING_KEYS | {SettingKey.LLM_DAILY_BUDGET_USD}
 STORED_LLBOT_PASSWORD_KEY = SettingKey.LLBOT_WEBUI_PASSWORD
 LLBOT_REJECTION_KEYS: dict[WebuiPasswordSlot, SettingKey] = {
@@ -151,6 +154,23 @@ class SettingsOverview:
     """外观偏好，随设置页一起读出，省一次查询。"""
     mail_template: str
     """看板上保存的 HTML 邮件模板；空串表示使用默认模板。"""
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarFeedState:
+    """日历订阅的生效 token 与来源。``token`` 为空串表示订阅关闭。"""
+
+    token: str
+    source: SecretSource
+
+
+@dataclass(frozen=True, slots=True)
+class StoredCredentialState:
+    """库里是否已经接管了看板口令与日历 token；接管后 .env 里的对应值不再使用。"""
+
+    has_password_hash: bool
+    is_calendar_token_stored: bool
+    """库里有日历 token 这一项（包括在看板上关闭订阅后存的空串）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,6 +534,58 @@ class SettingsService:
         await self._save({SettingKey.SESSION_VERSION: str(version)}, {})
         self._session_version = version
         return version
+
+    async def get_dashboard_password_hash(self) -> str:
+        """库里的看板口令哈希；空串表示还没有（仍用 .env 引导）。"""
+        async with self._session_factory() as session:
+            return await app_setting_dao.get_value(session, SettingKey.DASHBOARD_PASSWORD_HASH) or ""
+
+    async def save_dashboard_password_hash(self, encoded: str, *, is_bootstrap: bool) -> bool:
+        """保存看板口令哈希。
+
+        Args:
+            encoded: ``password_hasher.hash_password`` 生成的哈希。
+            is_bootstrap: 首次用 .env 口令登录时写入；此时库里若已有哈希（并发登录或刚在别处改过口令）则不覆盖。
+
+        Returns:
+            是否写入。
+        """
+        now = now_millis()
+        async with self._session_factory() as session:
+            if is_bootstrap and await app_setting_dao.get_value(session, SettingKey.DASHBOARD_PASSWORD_HASH):
+                return False
+            await app_setting_dao.upsert_value(session, SettingKey.DASHBOARD_PASSWORD_HASH, encoded, now)
+            await session.commit()
+        # 只记录事件，不记录哈希
+        logger.info("dashboard password hash stored, bootstrap=%s", is_bootstrap)
+        return True
+
+    async def stored_credential_state(self) -> StoredCredentialState:
+        """库里是否已有看板口令哈希、日历 token，供启动校验决定是否还需要 .env 里的值。"""
+        async with self._session_factory() as session:
+            stored = await app_setting_dao.list_values(session, CREDENTIAL_SETTING_KEYS)
+        return StoredCredentialState(
+            has_password_hash=bool(stored.get(SettingKey.DASHBOARD_PASSWORD_HASH)),
+            is_calendar_token_stored=SettingKey.CALENDAR_TOKEN in stored,
+        )
+
+    async def get_calendar_feed(self) -> CalendarFeedState:
+        """日历订阅当前生效的 token：看板上生成过的优先，否则回落 .env 的 ``CALENDAR_TOKEN``。
+
+        库里的密文解不开（``SESSION_SECRET`` 换过）时按关闭处理，需要在看板上重新生成。
+        """
+        resolved = await self._resolve({SettingKey.CALENDAR_TOKEN})
+        token, source = resolved.secret(SettingKey.CALENDAR_TOKEN, self._env.calendar_token.get_secret_value())
+        return CalendarFeedState(token=token, source=source)
+
+    async def regenerate_calendar_token(self) -> None:
+        """生成新的日历订阅 token 并加密保存，旧链接（含 .env 里的）立即失效。"""
+        token = secrets.token_urlsafe(CALENDAR_TOKEN_BYTES)
+        await self._save({}, {SettingKey.CALENDAR_TOKEN: SecretUpdate(token)})
+
+    async def disable_calendar_token(self) -> None:
+        """关闭日历订阅：库里存空串，之后也不再回落 .env 的 token。"""
+        await self._save({}, {SettingKey.CALENDAR_TOKEN: SecretUpdate(should_clear=True)})
 
     async def _save(self, values: dict[SettingKey, str], secrets: dict[SettingKey, SecretUpdate]) -> None:
         now = now_millis()

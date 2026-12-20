@@ -24,8 +24,10 @@ NOISY_LOGGERS = ("httpx", "apscheduler.executors.default")
 
 
 async def _serve_web(context: AppContext) -> None:
+    # 库里已有口令哈希 / 日历 token 时，启动校验不再要求 .env 里的对应值
+    stored = await context.app_settings.stored_credential_state()
     try:
-        app = create_app(context)
+        app = create_app(context, stored)
     except MissingConfigError as e:
         logger.error("web dashboard disabled: %s", e)
         await asyncio.Event().wait()
