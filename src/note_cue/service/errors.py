@@ -11,3 +11,7 @@ class ItemNotFoundError(ServiceError):
 
 class InvalidInputError(ServiceError):
     """用户输入不合法。"""
+
+
+class TooManyGroupsError(InvalidInputError):
+    """一次批量设置涉及的群数超过上限。"""

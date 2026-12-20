@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, Path, Query, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
@@ -18,7 +18,6 @@ from note_cue.api.forms import (
 from note_cue.api.qq_device_routes import load_qq_page
 from note_cue.api.render import (
     HTTP_BAD_REQUEST,
-    HTTP_NOT_FOUND,
     HTTP_TOO_MANY_REQUESTS,
     HTTP_UNAUTHORIZED,
     CsrfField,
@@ -70,7 +69,6 @@ from note_cue.consts.web_consts import (
 )
 from note_cue.labels import TOKEN_VALIDATION_LABELS, WEBUI_PASSWORD_SOURCE_LABELS
 from note_cue.manager.llbot_client import LlbotError
-from note_cue.model.schemas import MAX_GROUP_ID, MIN_GROUP_ID
 from note_cue.service.classify_service import LlmCheckResult
 from note_cue.service.dashboard_auth_service import WeakPasswordError, WrongPasswordError
 from note_cue.service.errors import InvalidInputError
@@ -138,37 +136,6 @@ async def logout(request: Request, csrf: CsrfField) -> RedirectResponse:
     await get_context(request).app_settings.bump_session_version()
     request.session.clear()
     return redirect("/login")
-
-
-@protected.get("/groups", response_class=HTMLResponse)
-async def group_list(request: Request) -> HTMLResponse:
-    """群分级管理页：各群分级与近几天消息量，另带今日模型用量与每日预算。"""
-    context = get_context(request)
-    page_settings = await context.app_settings.get_groups_page_settings()
-    values = {
-        "groups": await context.dashboard.list_groups(),
-        "tiers": list(GroupTier),
-        "stats": await context.dashboard.stats(),
-        "daily_budget_usd": page_settings.daily_budget_usd,
-        "nav": NavKey.GROUPS,
-    }
-    return await render_page(request, "groups.html", values, ui=page_settings.ui)
-
-
-@protected.post("/groups/{group_id}/tier")
-async def update_group_tier(
-    request: Request,
-    group_id: Annotated[int, Path(ge=MIN_GROUP_ID, le=MAX_GROUP_ID)],
-    csrf: CsrfField,
-    tier: Annotated[GroupTier, Form()],
-) -> Response:
-    """修改群分级。"""
-    verify_csrf(request, csrf)
-    try:
-        await get_context(request).dashboard.update_group_tier(group_id, tier)
-    except InvalidInputError:
-        return await render_page(request, "error.html", {"message": "群不存在"}, HTTP_NOT_FOUND)
-    return redirect("/groups")
 
 
 def _settings_redirect(notice: SettingsNotice, tab: SettingsTab) -> RedirectResponse:
