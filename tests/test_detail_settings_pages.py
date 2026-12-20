@@ -34,6 +34,7 @@ TAB_FORM_ACTIONS = {
     SettingsTab.LLM: ("/settings/llm", "/settings/llm/test"),
     SettingsTab.MAIL: ("/settings/mail", "/settings/smtp", "/settings/mail/test", "/settings/mail/template"),
     SettingsTab.BARK: ("/settings/bark", "/settings/bark/test"),
+    SettingsTab.SECURITY: ("/settings/security/password", "/settings/security/calendar/regenerate"),
 }
 
 

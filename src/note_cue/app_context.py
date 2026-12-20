@@ -18,6 +18,7 @@ from note_cue.manager.secret_box import SecretBox
 from note_cue.service.calendar_service import CalendarService
 from note_cue.service.calendar_view_service import CalendarViewService
 from note_cue.service.classify_service import ClassifyService
+from note_cue.service.dashboard_auth_service import DashboardAuthService
 from note_cue.service.dashboard_service import DashboardService
 from note_cue.service.feedback_service import FeedbackService
 from note_cue.service.ingest_service import IngestService
@@ -57,6 +58,7 @@ class AppContext:
     feedback: FeedbackService
     dashboard: DashboardService
     app_settings: SettingsService
+    dashboard_auth: DashboardAuthService
     pipeline: Pipeline
     qq_login: QqLoginService
     qq_device: QqDeviceService
@@ -151,6 +153,7 @@ def build_context(
         feedback=FeedbackService(session_factory, tz),
         dashboard=DashboardService(session_factory, tz),
         app_settings=app_settings,
+        dashboard_auth=DashboardAuthService(app_settings, settings),
         pipeline=pipeline,
         qq_login=QqLoginService(llbot),
         qq_device=QqDeviceService(llbot),

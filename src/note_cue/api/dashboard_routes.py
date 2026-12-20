@@ -29,10 +29,10 @@ from note_cue.api.security import (
     CooldownLimiter,
     LoginRateLimiter,
     require_login,
-    secret_equals,
     start_session,
     verify_csrf,
 )
+from note_cue.consts.calendar_consts import CALENDAR_FEED_PATH
 from note_cue.consts.group_consts import GroupTier
 from note_cue.consts.llbot_consts import MAX_AUTH_TOKEN_LENGTH, MAX_QUICK_LOGIN_ACCOUNTS, QQ_STATUS_POLL_SECONDS
 from note_cue.consts.notify_consts import NotifyChannel, SmtpSecurity
@@ -59,6 +59,7 @@ from note_cue.consts.web_consts import (
     CSP_HEADER,
     MAIL_PREVIEW_CSP,
     MAX_PASSWORD_LENGTH,
+    MIN_DASHBOARD_PASSWORD_LENGTH,
     TEST_ACTION_COOLDOWN_SECONDS,
     HomePage,
     NavKey,
@@ -71,6 +72,7 @@ from note_cue.labels import TOKEN_VALIDATION_LABELS, WEBUI_PASSWORD_SOURCE_LABEL
 from note_cue.manager.llbot_client import LlbotError
 from note_cue.model.schemas import MAX_GROUP_ID, MIN_GROUP_ID
 from note_cue.service.classify_service import LlmCheckResult
+from note_cue.service.dashboard_auth_service import WeakPasswordError, WrongPasswordError
 from note_cue.service.errors import InvalidInputError
 from note_cue.service.mail_template_service import (
     MailTemplateError,
@@ -96,6 +98,7 @@ LLM_CHECK_NOTICES = {
 }
 
 HTTP_OK = 200
+HTTPS_SCHEME = "https"
 REENTER_MESSAGE = "地址变了，请重新填写密钥"
 """服务地址换了而密钥栏留空时的提示：旧密钥不会跟着发往新地址。"""
 
@@ -112,13 +115,15 @@ async def login(
     csrf: CsrfField,
     password: Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)],
 ) -> Response:
-    """校验口令；同一来源连续失败过多会被暂时锁定。"""
+    """校验口令；同一来源连续失败过多会被暂时锁定。
+
+    库里还没有口令哈希时用 .env 的口令校验，首次登录成功即写入哈希，之后只认库里的。
+    """
     verify_csrf(request, csrf)
     client = client_key(request)
     if login_limiter.is_locked(client):
         return await render_page(request, "login.html", {"error": "失败次数过多，请稍后再试"}, HTTP_TOO_MANY_REQUESTS)
-    expected = get_context(request).settings.dashboard_password.get_secret_value()
-    if not secret_equals(password, expected):
+    if not await get_context(request).dashboard_auth.verify_login(password):
         login_limiter.record_failure(client)
         return await render_page(request, "login.html", {"error": "口令错误"}, HTTP_UNAUTHORIZED)
     login_limiter.reset(client)
@@ -176,7 +181,7 @@ async def settings_page(
     tab: Annotated[SettingsTab, Query()] = SettingsTab.APPEARANCE,
     notice: Annotated[SettingsNotice | None, Query()] = None,
 ) -> HTMLResponse:
-    """设置页：外观、模型、邮件、Bark 四个标签。密钥只显示来源，不回显内容。"""
+    """设置页：外观、模型、邮件、Bark、安全五个标签。密钥只显示来源，不回显内容（日历订阅链接例外）。"""
     return await _render_settings(request, tab, notice)
 
 
@@ -201,6 +206,7 @@ async def _render_settings(
     context = get_context(request)
     overview = await context.app_settings.overview()
     saved_template = overview.mail_template
+    security = await _security_values(request) if tab == SettingsTab.SECURITY else {}
     return await render_page(
         request,
         "settings.html",
@@ -226,10 +232,32 @@ async def _render_settings(
                 "template": MAX_MAIL_TEMPLATE_LENGTH,
             },
             "nav": NavKey.SETTINGS,
+            "min_password_length": MIN_DASHBOARD_PASSWORD_LENGTH,
+            **security,
         },
         status_code,
         ui=overview.ui,
     )
+
+
+async def _security_values(request: Request) -> dict[str, object]:
+    """「安全」标签的数据：口令是否已入库、日历订阅状态与链接。只有这个标签才解密日历 token。"""
+    context = get_context(request)
+    stored = await context.app_settings.stored_credential_state()
+    feed = await context.app_settings.get_calendar_feed()
+    return {
+        "is_password_stored": stored.has_password_hash,
+        "calendar_source": feed.source,
+        "calendar_url": _calendar_url(request, feed.token) if feed.token else "",
+    }
+
+
+def _calendar_url(request: Request, token: str) -> str:
+    """完整的订阅地址。开启 ``WEB_HTTPS_ONLY`` 时一律写 https：反向代理到容器这一跳通常是 http。"""
+    base = request.base_url
+    if get_context(request).settings.web_https_only:
+        base = base.replace(scheme=HTTPS_SCHEME)
+    return f"{str(base).rstrip('/')}{CALENDAR_FEED_PATH.format(token=token)}"
 
 
 async def _reenter_secret_page(request: Request, tab: SettingsTab) -> HTMLResponse:
@@ -435,6 +463,56 @@ async def send_test_bark(request: Request, csrf: CsrfField) -> RedirectResponse:
     return _settings_redirect(
         SettingsNotice.BARK_TEST_SENT if is_sent else SettingsNotice.BARK_TEST_FAILED, SettingsTab.BARK
     )
+
+
+PasswordField = Annotated[str, Form(max_length=MAX_PASSWORD_LENGTH)]
+
+
+@protected.post("/settings/security/password")
+async def change_dashboard_password(
+    request: Request,
+    csrf: CsrfField,
+    current_password: PasswordField = "",
+    new_password: PasswordField = "",
+    confirm_password: PasswordField = "",
+) -> RedirectResponse:
+    """修改看板口令。
+
+    当前口令输错计入登录失败频控（与登录页同一个计数，按来源地址统计），防止有人借着一个没退出的会话无限次试口令。
+    成功后所有浏览器的会话失效，当前浏览器用新版本号重新签发会话、保持登录。
+    """
+    verify_csrf(request, csrf)
+    client = client_key(request)
+    if login_limiter.is_locked(client):
+        return _settings_redirect(SettingsNotice.PASSWORD_LOCKED, SettingsTab.SECURITY)
+    if new_password != confirm_password:
+        return _settings_redirect(SettingsNotice.PASSWORD_MISMATCH, SettingsTab.SECURITY)
+    try:
+        version = await get_context(request).dashboard_auth.change_password(current_password, new_password)
+    except WeakPasswordError:
+        return _settings_redirect(SettingsNotice.PASSWORD_TOO_SHORT, SettingsTab.SECURITY)
+    except WrongPasswordError:
+        login_limiter.record_failure(client)
+        return _settings_redirect(SettingsNotice.PASSWORD_WRONG, SettingsTab.SECURITY)
+    login_limiter.reset(client)
+    start_session(request, version)
+    return _settings_redirect(SettingsNotice.PASSWORD_CHANGED, SettingsTab.SECURITY)
+
+
+@protected.post("/settings/security/calendar/regenerate")
+async def regenerate_calendar_token(request: Request, csrf: CsrfField) -> RedirectResponse:
+    """重新生成日历订阅 token，旧链接立即失效。"""
+    verify_csrf(request, csrf)
+    await get_context(request).app_settings.regenerate_calendar_token()
+    return _settings_redirect(SettingsNotice.CALENDAR_REGENERATED, SettingsTab.SECURITY)
+
+
+@protected.post("/settings/security/calendar/disable")
+async def disable_calendar_token(request: Request, csrf: CsrfField) -> RedirectResponse:
+    """关闭日历订阅；之后也不再回落 .env 的 token，重新生成即可再次开启。"""
+    verify_csrf(request, csrf)
+    await get_context(request).app_settings.disable_calendar_token()
+    return _settings_redirect(SettingsNotice.CALENDAR_DISABLED, SettingsTab.SECURITY)
 
 
 def _qq_redirect(notice: QqNotice) -> RedirectResponse:

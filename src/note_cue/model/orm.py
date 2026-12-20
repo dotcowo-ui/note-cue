@@ -191,7 +191,7 @@ class NotificationLog(Base):
 
 
 class AppSetting(Base):
-    """看板可修改的运行设置（键值对）。密钥类配置不存这里，只来自环境变量。"""
+    """看板可修改的运行设置（键值对）。密钥类设置用 SecretBox 加密后存值，看板口令只存 scrypt 哈希。"""
 
     __tablename__ = "app_setting"
 

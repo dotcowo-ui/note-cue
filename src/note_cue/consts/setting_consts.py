@@ -32,13 +32,23 @@ class SettingKey(StrEnum):
     UI_DEFAULT_HOME = "ui_default_home"
     CALENDAR_SHOW_IGNORED = "calendar_show_ignored"
     SESSION_VERSION = "session_version"
-    """看板会话版本号；登出时递增，之前签发的 Cookie 随之失效。"""
+    """看板会话版本号；登出、修改看板口令时递增，之前签发的 Cookie 随之失效。"""
+    DASHBOARD_PASSWORD_HASH = "dashboard_password_hash"  # noqa: S105 -- 设置项的键名，不是口令
+    """看板口令的 scrypt 哈希（不可逆，不走 SecretBox）；有值后 .env 里的看板口令不再使用。"""
+    CALENDAR_TOKEN = "calendar_token"  # noqa: S105 -- 设置项的键名，不是 token
+    """日历订阅 token，加密入库；空串表示在看板上关闭了订阅，之后也不再回落 .env。"""
 
 
 SECRET_SETTING_KEYS = frozenset(
-    {SettingKey.LLM_API_KEY, SettingKey.SMTP_PASSWORD, SettingKey.BARK_KEY, SettingKey.LLBOT_WEBUI_PASSWORD}
+    {
+        SettingKey.LLM_API_KEY,
+        SettingKey.SMTP_PASSWORD,
+        SettingKey.BARK_KEY,
+        SettingKey.LLBOT_WEBUI_PASSWORD,
+        SettingKey.CALENDAR_TOKEN,
+    }
 )
-"""这些设置项加密后入库，页面上从不回显。"""
+"""这些设置项加密后入库，页面上从不回显（日历订阅链接例外：用户要复制它，只在「安全」标签里展示）。"""
 UI_SETTING_KEYS = frozenset({SettingKey.UI_LAYOUT, SettingKey.UI_DEFAULT_HOME, SettingKey.CALENDAR_SHOW_IGNORED})
 """读外观偏好只需要这几项，不必把邮件模板和密文一起读出来。"""
 LLM_SETTING_KEYS = frozenset(
@@ -64,6 +74,8 @@ LLBOT_SETTING_KEYS = frozenset(
     }
 )
 """LLBot 管理口令相关的设置项；看板设置页不读、不展示。"""
+CREDENTIAL_SETTING_KEYS = frozenset({SettingKey.DASHBOARD_PASSWORD_HASH, SettingKey.CALENDAR_TOKEN})
+"""看板口令哈希与日历 token：只在「安全」标签、登录和日历订阅时读取，其他设置页不读。"""
 INITIAL_SESSION_VERSION = 0
 
 

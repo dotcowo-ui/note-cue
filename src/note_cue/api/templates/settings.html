@@ -1,5 +1,6 @@
 {# 设置页。变量：tab (SettingsTab)、tabs、ui (UiPreferences)、layouts、homes、overview、mail_logs、
-   mail_template、is_custom_template、template_error、secret_error、smtp_securities、notice、limits。 #}
+   mail_template、is_custom_template、template_error、secret_error、smtp_securities、notice、limits、
+   min_password_length；「安全」标签另有 is_password_stored、calendar_source (SecretSource)、calendar_url。 #}
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% block title %}设置 · note-cue{% endblock %}
@@ -19,6 +20,13 @@
   'llm_test_failed': ('destructive', '模型连接失败', '请检查 API Key、接口地址和模型名。'),
   'template_invalid': ('destructive', '邮件模板有错误，没有保存', '修改后再保存；你的草稿还在下面的编辑框里。'),
   'template_reset': ('success', '已恢复默认邮件模板', '之后的邮件使用内置模板。'),
+  'password_changed': ('success', '看板口令已修改', '其他设备上的登录已全部失效，这个浏览器保持登录。'),
+  'password_wrong': ('destructive', '当前口令不对，没有修改', '连续输错会和登录页一样被暂时锁定。'),
+  'password_mismatch': ('destructive', '两次输入的新口令不一致，没有修改', '请重新输入。'),
+  'password_too_short': ('destructive', '新口令太短，没有修改', '新口令至少 ' ~ min_password_length ~ ' 个字符。'),
+  'password_locked': ('warning', '失败次数过多，请稍后再试', '当前口令连续输错，已与登录页一起暂时锁定。'),
+  'calendar_regenerated': ('success', '已生成新的订阅链接', '旧链接已失效，请在日历应用里换成下面的新链接。'),
+  'calendar_disabled': ('success', '日历订阅已关闭', '原来的链接已失效；需要时可以重新生成。'),
 } %}
 {% macro csrf_field() -%}
 <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
@@ -43,7 +51,7 @@
   'triage': '三栏高密度，右侧直接看来源消息，键盘操作，适合批量处理。',
 } %}
 {% set ACCENT_NAMES = {'neutral': '中性', 'blue': '蓝', 'violet': '紫', 'cyan': '青', 'green': '绿', 'amber': '琥珀', 'orange': '橙', 'rose': '玫红'} %}
-{% set TAB_LABELS = {'appearance': '外观', 'llm': '模型', 'mail': '邮件', 'bark': 'Bark'} %}
+{% set TAB_LABELS = {'appearance': '外观', 'llm': '模型', 'mail': '邮件', 'bark': 'Bark', 'security': '安全'} %}
 {% block content %}
 <header class="page-header settings-header">
   <div class="page-heading">
@@ -334,6 +342,67 @@ items              事务列表（即时邮件 1 条，每日摘要多条），�
   <div class="settings-actions">
     <button type="submit" class="pk-btn" form="bark-form">保存</button>
     <form method="post" action="/settings/bark/test">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('bell') }} 发送测试推送</button></form>
+  </div>
+</section>
+{% endif %}
+
+{% if tab == 'security' %}
+<section class="settings-group">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">看板口令
+      {% if is_password_stored %}<span class="pk-badge" data-variant="success">已保存在数据库</span>{% else %}<span class="pk-badge" data-variant="secondary">来自 .env</span>{% endif %}
+    </h2>
+    <p class="settings-group-hint">数据库里只存口令的 scrypt 哈希，不存原文。.env 里的 DASHBOARD_PASSWORD 只用于首次登录，登录后以数据库为准；改过之后可以把它从 .env 删掉。修改成功后，其他设备上的登录全部失效。</p>
+  </header>
+  <form method="post" action="/settings/security/password" class="settings-form" id="password-form">
+    {{ csrf_field() }}
+    <div class="setting-row">
+      <div class="setting-label"><label for="current_password">当前口令</label></div>
+      <div class="setting-control"><input class="pk-input" id="current_password" type="password" name="current_password" required maxlength="{{ form_limits.password }}" autocomplete="current-password"></div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-label"><label for="new_password">新口令</label></div>
+      <div class="setting-control">
+        <input class="pk-input" id="new_password" type="password" name="new_password" required minlength="{{ min_password_length }}" maxlength="{{ form_limits.password }}" autocomplete="new-password">
+        <p class="form-hint">至少 {{ min_password_length }} 个字符，建议用密码管理器生成。</p>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-label"><label for="confirm_password">确认新口令</label></div>
+      <div class="setting-control"><input class="pk-input" id="confirm_password" type="password" name="confirm_password" required minlength="{{ min_password_length }}" maxlength="{{ form_limits.password }}" autocomplete="new-password"></div>
+    </div>
+  </form>
+  <div class="settings-actions">
+    <button type="submit" class="pk-btn" form="password-form">修改口令</button>
+  </div>
+</section>
+
+<section class="settings-group">
+  <header class="settings-group-head">
+    <h2 class="settings-group-title">日历订阅
+      {% if calendar_url %}<span class="pk-badge" data-variant="success">已开启</span>{% else %}<span class="pk-badge" data-variant="secondary">已关闭</span>{% endif %}
+      {{ badge(calendar_source) }}
+    </h2>
+    <p class="settings-group-hint">在系统日历或其他日历应用里订阅这个链接，确认过的事务会自动出现。链接里的 token 就是访问凭据，不要公开分享；泄露后点「重新生成」，旧链接立即失效。.env 里的 CALENDAR_TOKEN 只在这里没有生成过时使用。</p>
+  </header>
+  {% if calendar_url %}
+  <div class="setting-row">
+    <div class="setting-label"><label for="calendar_url">订阅链接</label></div>
+    <div class="setting-control">
+      <input class="pk-input mono calendar-url" id="calendar_url" type="text" value="{{ calendar_url }}" readonly spellcheck="false">
+      <p class="form-hint">全选后复制到日历应用的「添加订阅」。</p>
+    </div>
+  </div>
+  {% elif calendar_source == 'unreadable' %}
+  <p class="settings-prose">保存的订阅 token 无法解密（SESSION_SECRET 换过），订阅已停用。重新生成一个即可恢复。</p>
+  {% else %}
+  <p class="settings-prose">订阅已关闭，任何链接都访问不到日历。需要时点「重新生成」开启。</p>
+  {% endif %}
+  <div class="settings-actions">
+    <form method="post" action="/settings/security/calendar/regenerate">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="outline">{{ icon('refresh') }} 重新生成</button></form>
+    {% if calendar_url %}
+    <form method="post" action="/settings/security/calendar/disable">{{ csrf_field() }}<button type="submit" class="pk-btn" data-variant="ghost">关闭订阅</button></form>
+    {% endif %}
   </div>
 </section>
 {% endif %}

@@ -117,6 +117,7 @@ class SettingsTab(StrEnum):
     LLM = "llm"
     MAIL = "mail"
     BARK = "bark"
+    SECURITY = "security"
 
 
 class SettingsNotice(StrEnum):
@@ -136,6 +137,13 @@ class SettingsNotice(StrEnum):
     LLM_TEST_FAILED = "llm_test_failed"
     TEMPLATE_INVALID = "template_invalid"
     TEMPLATE_RESET = "template_reset"
+    PASSWORD_CHANGED = "password_changed"
+    PASSWORD_WRONG = "password_wrong"
+    PASSWORD_MISMATCH = "password_mismatch"
+    PASSWORD_TOO_SHORT = "password_too_short"
+    PASSWORD_LOCKED = "password_locked"
+    CALENDAR_REGENERATED = "calendar_regenerated"
+    CALENDAR_DISABLED = "calendar_disabled"
 
 
 class QqNotice(StrEnum):
@@ -247,6 +255,8 @@ CHECKBOX_ON = "on"
 
 MIN_SECRET_LENGTH = 16
 """看板口令、会话密钥、日历 token 的最小长度。"""
+MIN_DASHBOARD_PASSWORD_LENGTH = MIN_SECRET_LENGTH
+"""在看板上修改口令时新口令的最小长度，不低于启动校验对 .env 口令的要求。"""
 DATETIME_INPUT_FORMAT = "%Y-%m-%dT%H:%M"
 DATETIME_DISPLAY_FORMAT = "%Y-%m-%d %H:%M"
 MAIL_PREVIEW_CSP = (
