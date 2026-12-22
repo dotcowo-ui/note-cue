@@ -138,7 +138,17 @@ function createApp({ stateFile } = {}) {
       pushOneBotReply({ messageType: 'private', groupId: null, userId, reply: message }),
   });
 
-  const engine = new BotEngine({ store, rateLimiter, llmClient, scheduler, deadlineTracker });
+  const engine = new BotEngine({
+    store,
+    rateLimiter,
+    llmClient,
+    scheduler,
+    deadlineTracker,
+    getMessage: async (messageId) => {
+      const resp = await wsServer.callAction('get_msg', { message_id: Number(messageId) });
+      return resp?.data;
+    },
+  });
   scheduler.start(2000);
   deadlineTracker.start(60_000);
 

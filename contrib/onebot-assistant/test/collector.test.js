@@ -128,7 +128,7 @@ test('silent group mode collects via AI, pushes initial notice, reminds at <=3 d
   });
   assert.equal(ackEvent.handled, true);
   assert.equal(ackEvent.module, 'deadline_ack');
-  assert.match(ackEvent.reply, /已停止催办/);
+  assert.match(ackEvent.reply, /不再提醒/);
 
   // 7. 之后再过 25 小时也不应再催办
   const rAfterAck = await tracker.tick(day1 + 25 * 3_600_000);

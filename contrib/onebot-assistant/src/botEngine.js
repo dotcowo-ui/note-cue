@@ -2,6 +2,7 @@
 
 const { parseReminderSpec } = require('./scheduler');
 const { summarizeText, summarizeUrl } = require('./summary');
+const { isExam, formatExamLine } = require('./collector');
 
 function extractPlainText(message, selfId) {
   if (typeof message === 'string') {
@@ -28,6 +29,15 @@ function extractPlainText(message, selfId) {
   return { text: '', isAt: false };
 }
 
+function extractQuotedMessageId(event) {
+  const segments = Array.isArray(event.message) ? event.message : [];
+  const seg = segments.find((it) => it?.type === 'reply');
+  if (seg?.data?.id !== undefined) return String(seg.data.id);
+  const raw = event.raw_message ?? (typeof event.message === 'string' ? event.message : '');
+  const match = String(raw).match(/\[CQ:reply,[^\]]*?\bid=(-?\d+)/);
+  return match ? match[1] : null;
+}
+
 function formatTime(iso) {
   const d = new Date(iso);
   const pad = (n) => String(n).padStart(2, '0');
@@ -35,13 +45,24 @@ function formatTime(iso) {
 }
 
 class BotEngine {
-  constructor({ store, rateLimiter, llmClient, scheduler, deadlineTracker = null }) {
+  constructor({ store, rateLimiter, llmClient, scheduler, deadlineTracker = null, getMessage = null }) {
     this.store = store;
     this.rateLimiter = rateLimiter;
     this.llmClient = llmClient;
     this.scheduler = scheduler;
     this.deadlineTracker = deadlineTracker;
+    this.getMessage = getMessage;
     this.startedAt = Date.now();
+  }
+
+  // 取回被引用的原消息，据此确定主人说的是哪一项
+  async _quotedText(messageId) {
+    if (!messageId || typeof this.getMessage !== 'function') return '';
+    try {
+      return JSON.stringify((await this.getMessage(messageId)) ?? '');
+    } catch {
+      return '';
+    }
   }
 
   _isGroupDisabled(groupId) {
@@ -173,7 +194,7 @@ class BotEngine {
         .catch(() => {});
     }
 
-    // 目标接收人私聊回应：支持 /tasks 查询，普通任意回复则停止对应事项催办
+    // 目标接收人私聊回应：支持 /tasks 查询，引用通知或回复「收到」则停止对应事项催办
     if (
       messageType === 'private' &&
       this.deadlineTracker &&
@@ -186,10 +207,11 @@ class BotEngine {
           ? [
               `【当前进行中的群事项（${active.length}）】`,
               ...active.slice(0, 15).map((it) => {
+                if (isExam(it) && it.deadlineAt) return `- [${it.id}] ${formatExamLine(it)}`;
                 const ddl = it.deadlineAt ? formatTime(it.deadlineAt) : '无截止日期';
                 return `- [${it.id}] ${it.title}（截止：${ddl}｜已催 ${it.reminderCount || 0} 次）`;
               }),
-              '回复编号（如 tk-xxx）可单独停止某项，回复任意非指令内容可停止当前催办。',
+              '想停止某一项：引用那条通知回复「收到」，或直接发编号（如 tk-xxx）。',
             ].join('\n')
           : '当前没有待催办的群事项。';
         this._record({
@@ -207,11 +229,24 @@ class BotEngine {
       }
 
       if (!text.startsWith('/')) {
-        const ackRes = this.deadlineTracker.handleTargetReply({ userId, text });
-        if (ackRes.acked) {
+        const quotedMessageId = extractQuotedMessageId(event);
+        const ackRes = this.deadlineTracker.handleTargetReply({
+          userId,
+          text,
+          hasQuote: Boolean(quotedMessageId),
+          quotedText: await this._quotedText(quotedMessageId),
+        });
+        if (!ackRes.reply && !this._matchCommandOrKeyword(text, isAt)) {
+          ackRes.reply = [
+            '这句话我没当成「停止提醒」，所有提醒照常。',
+            '想停止某一项：引用那条通知回复「收到」。',
+            '查看待办发 /tasks，提问发 /ai 加问题。',
+          ].join('\n');
+        }
+        if (ackRes.reply) {
           this._record({
             source,
-            moduleName: '停止催办',
+            moduleName: ackRes.acked ? '停止催办' : '私聊回复',
             eventType: 'message.private',
             groupId: '',
             userId,
@@ -222,7 +257,7 @@ class BotEngine {
           });
           return {
             handled: true,
-            module: 'deadline_ack',
+            module: ackRes.acked ? 'deadline_ack' : 'private_hint',
             reply: ackRes.reply,
             groupId: '',
             userId,

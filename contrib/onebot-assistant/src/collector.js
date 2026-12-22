@@ -69,6 +69,31 @@ const FINAL_REMINDER_MIN_GAP_MS = 2 * 3_600_000;
 // 数字、星期、时段或「取消/延期」等不同，视为通知有更新，不能当重复过滤
 const KEY_FACT_RE = /\d+|(?:周|星期)[一二三四五六日天]|今天|明天|后天|上午|中午|下午|晚上|取消|延期|推迟|延长|提前|改为|改到|更正|更新/g;
 
+const ITEM_ID_RE = /tk-[a-z0-9]+-[a-z0-9]+/i;
+const ACK_RE = /^(?:我)?(?:已经|已|都)?(?:收到|知道|好的?|ok|okay|嗯+|了解|明白|完成|搞定|弄好|弄完|做完|做好|办完|交|填|填完|填好|领|领完|不去|不参加|不用|不需要|不用提醒|不用催|别催|别提醒|停止|停止催办|停止提醒)(?:了|啦)?$/i;
+const QUESTION_RE = /[?？]|吗|呢$|几点|多少|什么|哪|怎么|为什么|查一下|查找|帮我/;
+
+const STOP_RE = /停止|取消提醒|(?:别|不用|不要|不必)再?(?:提醒|催)/;
+const EXAM_HEADER = '【考试提醒】';
+const EXAM_REMIND_HOUR = 8;
+
+// 手动添加的考试日程：每天只报一次日期，回复「收到」不会让后面几天漏提醒
+function isExam(item) {
+  return item.groupId === 'manual';
+}
+
+function shanghaiDay(ms) {
+  return Math.floor((ms + 8 * 3_600_000) / 86_400_000);
+}
+
+function formatExamLine(item, nowMs = Date.now()) {
+  const ms = new Date(item.deadlineAt).getTime();
+  const d = new Date(ms + 8 * 3_600_000);
+  const left = shanghaiDay(ms) - shanghaiDay(nowMs);
+  const when = left <= 0 ? '今天' : left === 1 ? '明天' : `还剩 ${left} 天`;
+  return `${item.title}：${d.getUTCMonth() + 1}月${d.getUTCDate()}日 周${'日一二三四五六'[d.getUTCDay()]}（${when}）`;
+}
+
 function keyFacts(text) {
   return [...new Set(String(text || '').match(KEY_FACT_RE) || [])].sort().join('|');
 }
@@ -334,7 +359,7 @@ class DeadlineTracker {
         `截止：${deadlineLine}`,
         `编号：${item.id}`,
         item.deadlineAt
-          ? `（将在截止前 ${cfg.remindBeforeDays || 3} 天起每日催办，私聊回复任意内容即可停止）`
+          ? `（将在截止前 ${cfg.remindBeforeDays || 3} 天起每日催办，引用本条回复「收到」即可停止）`
           : '（无明确截止日期，仅作通知不重复催办）',
       ].join('\n');
 
@@ -414,6 +439,7 @@ class DeadlineTracker {
     const intervalMs = Math.max(1, Number(cfg.remindIntervalHours) || 24) * 3_600_000;
     const initialGraceMs = Math.min(intervalMs, 12 * 3_600_000);
     const triggered = [];
+    const dueExams = [];
     let dirty = false;
 
     for (const item of this.store.state.trackedItems) {
@@ -430,6 +456,16 @@ class DeadlineTracker {
       const itemRemindBeforeMs =
         Math.max(1, Number(item.remindBeforeDays ?? defaultRemindBeforeDays) || defaultRemindBeforeDays) * 86_400_000;
       const remainingMs = deadlineMs - nowMs;
+      if (isExam(item)) {
+        const daysLeft = shanghaiDay(deadlineMs) - shanghaiDay(nowMs);
+        const hour = new Date(nowMs + 8 * 3_600_000).getUTCHours();
+        const remindedToday =
+          item.lastRemindedAt && shanghaiDay(new Date(item.lastRemindedAt).getTime()) === shanghaiDay(nowMs);
+        if (remainingMs > 0 && daysLeft * 86_400_000 <= itemRemindBeforeMs && hour >= EXAM_REMIND_HOUR && !remindedToday) {
+          dueExams.push(item);
+        }
+        continue;
+      }
       if (remainingMs <= 0 || remainingMs > itemRemindBeforeMs) continue;
 
       if (item.lastRemindedAt) {
@@ -452,7 +488,7 @@ class DeadlineTracker {
         `来源群：${item.groupName || item.groupId}`,
         `要点：${item.summary}`,
         `编号：${item.id}`,
-        '（直接回复我任意内容，即可停止催办）',
+        '（引用本条回复「收到」，即可停止提醒这一项）',
       ].join('\n');
 
       const res = await this.pushPrivate(cfg.targetUserId, msg);
@@ -475,69 +511,114 @@ class DeadlineTracker {
       });
     }
 
+    if (dueExams.length && cfg.targetUserId && typeof this.pushPrivate === 'function') {
+      dueExams.sort((a, b) => new Date(a.deadlineAt) - new Date(b.deadlineAt));
+      const msg = [EXAM_HEADER, ...dueExams.map((it) => formatExamLine(it, nowMs))].join('\n');
+      const res = await this.pushPrivate(cfg.targetUserId, msg);
+      for (const item of dueExams) {
+        item.lastRemindedAt = new Date(nowMs).toISOString();
+        item.reminderCount = (item.reminderCount || 0) + 1;
+        triggered.push(item);
+      }
+      dirty = true;
+      this.store.bumpStat('deadlineRemindersSent');
+      this.store.addLog({
+        source: res?.delivered ? `onebot-${res.channel}` : 'collector',
+        module: '考试提醒',
+        eventType: 'collector.remind',
+        groupId: 'manual',
+        userId: String(cfg.targetUserId),
+        input: dueExams.map((it) => it.title).join('、'),
+        reply: msg,
+        status: res?.delivered ? 'ok' : 'warn',
+        elapsedMs: 0,
+      });
+    }
+
     if (dirty) this.store.save();
     return triggered;
   }
 
-  handleTargetReply({ userId, text, now = new Date() }) {
+  // 只在能确定指的是哪一项时才停止催办：写了编号、引用了某条通知，或对最近一条通知说「收到」之类
+  handleTargetReply({ userId, text, quotedText = '', hasQuote = false, now = new Date() }) {
     const cfg = this.store.state.config;
     if (!cfg.targetUserId || String(userId) !== String(cfg.targetUserId)) {
       return { acked: false, items: [] };
     }
 
     const cleanText = String(text || '').trim();
-    const nowMs = now.getTime();
-    const remindBeforeMs = Math.max(1, Number(cfg.remindBeforeDays) || 3) * 86_400_000;
+    if (QUESTION_RE.test(cleanText)) return { acked: false, items: [] };
 
-    // 1. 如果明确包含编号 tk-xxx，仅确认对应事项
-    const idMatch = cleanText.match(/tk-[a-z0-9-]+/i);
-    if (idMatch) {
+    const wantsStop = STOP_RE.test(cleanText);
+    const active = this.listActive();
+    if (wantsStop) {
+      const named = active.filter((it) => isExam(it) && cleanText.includes(it.title.replace(/考试$/, '')));
+      if (named.length === 1) return this._ackOne(named[0], cleanText, now);
+      if (named.length > 1) return this._askWhich(named);
+    }
+
+    const typedId = cleanText.match(ITEM_ID_RE)?.[0];
+    const targetId = typedId || quotedText.match(ITEM_ID_RE)?.[0];
+    if (!targetId && quotedText.includes(EXAM_HEADER)) {
+      return this._replyToExams(active.filter((it) => isExam(it) && quotedText.includes(it.title)), wantsStop, cleanText, now);
+    }
+    if (targetId) {
       const target = this.store.state.trackedItems.find(
-        (it) => it.id.toLowerCase() === idMatch[0].toLowerCase() && it.status === 'active',
+        (it) => it.id.toLowerCase() === targetId.toLowerCase(),
       );
-      if (target) {
-        this._markAcked(target, cleanText, now);
-        return {
-          acked: true,
-          items: [target],
-          reply: `已收到回应，已停止催办：[${target.id}] ${target.title}`,
-        };
+      if (!target) return { acked: false, items: [], reply: `没有找到编号 ${targetId}，提醒没有变化。` };
+      if (target.status !== 'active') {
+        return { acked: false, items: [], reply: `「${target.title}」之前就已经停止提醒了，其他提醒没有变化。` };
       }
+      if (isExam(target) && !typedId) return this._replyToExams([target], wantsStop, cleanText, now);
+      return this._ackOne(target, cleanText, now);
     }
 
-    // 2. 否则，优先停止所有「已经进入催办/已催办过」的活跃事项
-    const active = this.store.state.trackedItems.filter((it) => it.status === 'active');
-    const defaultRemindBeforeDays = Math.max(1, Number(cfg.remindBeforeDays) || 3);
-    const nagging = active.filter((it) => {
-      if (it.lastRemindedAt) return true;
-      if (!it.deadlineAt) return false;
-      const diff = new Date(it.deadlineAt).getTime() - nowMs;
-      const itemMs = Math.max(1, Number(it.remindBeforeDays ?? defaultRemindBeforeDays) || defaultRemindBeforeDays) * 86_400_000;
-      return diff <= itemMs;
-    });
-
-    let toAck = nagging;
-    // 如果还没有进入 3 天窗口的事项，但刚收到过首次通知，则停止最近一条带截止日期的活跃事项
-    if (toAck.length === 0) {
-      const recentWithDeadline = active.find((it) => Boolean(it.deadlineAt));
-      if (recentWithDeadline) {
-        toAck = [recentWithDeadline];
-      }
-    }
-
-    if (toAck.length === 0) {
+    if (hasQuote || !ACK_RE.test(cleanText.replace(/[\s\p{P}~～]/gu, ''))) {
       return { acked: false, items: [] };
     }
 
-    for (const it of toAck) {
-      this._markAcked(it, cleanText, now);
-    }
+    const nowMs = now.getTime();
+    const pushedAt = (it) =>
+      Math.max(
+        it.lastRemindedAt ? new Date(it.lastRemindedAt).getTime() : 0,
+        it.initialNotifiedAt && !isExam(it) ? new Date(it.initialNotifiedAt).getTime() : 0,
+      );
+    const recent = active
+      .filter((it) => pushedAt(it) > nowMs - 86_400_000)
+      .sort((a, b) => pushedAt(b) - pushedAt(a));
+    if (!recent.length) return { acked: false, items: [] };
 
-    const titles = toAck.map((it) => `「${it.title}」`).join('、');
+    const latest = recent.filter((it) => pushedAt(it) === pushedAt(recent[0]));
+    if (latest.every(isExam)) return this._replyToExams(latest, wantsStop, cleanText, now);
+    if (latest.length > 1) return this._askWhich(latest);
+    return this._ackOne(latest[0], cleanText, now);
+  }
+
+  _replyToExams(exams, wantsStop, text, now) {
+    if (!exams.length) return { acked: false, items: [], reply: '这场考试的提醒已经停止了，其他提醒没有变化。' };
+    if (!wantsStop) return { acked: false, items: [], reply: '好的，明天再提醒你。' };
+    return exams.length === 1 ? this._ackOne(exams[0], text, now) : this._askWhich(exams);
+  }
+
+  _askWhich(items) {
+    return {
+      acked: false,
+      items: [],
+      reply: [
+        '不确定你指哪一件，先都保留：',
+        ...items.map((it) => `- ${it.title}（${it.id}）`),
+        '直接发对应的编号，就停止那一项。',
+      ].join('\n'),
+    };
+  }
+
+  _ackOne(item, text, now) {
+    this._markAcked(item, text, now);
     return {
       acked: true,
-      items: toAck,
-      reply: `已收到你的回应，已停止催办：${titles}（共 ${toAck.length} 项）。发送 /tasks 可查看剩余待办。`,
+      items: [item],
+      reply: `好的，不再提醒「${item.title}」。其他提醒不受影响，发送 /tasks 可查看。`,
     };
   }
 
@@ -573,6 +654,8 @@ class DeadlineTracker {
 
 module.exports = {
   DeadlineTracker,
+  isExam,
+  formatExamLine,
   extractGroupNotice,
   isLikelyNoise,
   normalizeDeadlineIso,
